@@ -1,0 +1,106 @@
+"""The look: %B on the MS chromatogram, the application stylesheet in both themes, the toolbar icons, the main window's
+toolbar and status bar, and labels that are never clipped."""
+import os
+
+import numpy as np
+import pytest
+
+import theme
+from conftest import gauss, write_matrix_csv
+
+
+@pytest.fixture
+def lcms(qapp, tmp_path):
+    import viewer_core as core
+    t = np.linspace(0, 10, 1201); wl = np.arange(200.0, 402.0, 2.0)
+    A = np.outer(gauss(t, 3.0, 0.05, 100), gauss(wl, 254, 30, 1.0) + 0.2)
+    ds = core.Dataset.load(write_matrix_csv(str(tmp_path / 'lcms.csv'), t, wl, A))
+    tm = np.linspace(0, 10, 600)
+    ds.source._set_ms([(tm, [(np.array([150.0, 301.1]), np.array([1000, int(y)])) for y in gauss(tm, 3.02, 0.06, 1e6) + 1e4])])
+    g = dict(core.STYLE['grad'])
+    core.STYLE['grad'].update(source='manual', manual='0:5, 8:95', show=True, ms=True, axis=True, cursor=True)
+    v = core.start(ds); v.ui()
+    yield v
+    v.close()
+    core.STYLE['grad'].clear(); core.STYLE['grad'].update(g)
+
+
+def test_ms_chromatogram_has_the_gradient_and_its_cursor_guide(lcms):
+    import viewer_core as core
+    v = lcms
+    assert core.GRAD_DEFAULT['ms'] is True
+    assert len(v.figMC.axes) == 2                                   # TIC axes + the %B axis
+    assert v.figMC.axes[1].get_ylabel() == '%B'
+    arts = v._gcur_artists('MC')
+    assert arts, 'no %B guide on the MS chromatogram'
+    v.ms_t.value = 4.0
+    v.blit('MC', v.figMC, [v.cur_ms], v.img_msc, 4.0)
+    txt = [a for a in arts if hasattr(a, 'get_text')][0]
+    assert txt.get_text() == '50.0%' and txt.get_visible()          # 5 -> 95 %B over 8 min: 50 % at 4 min
+    core.STYLE['grad']['ms'] = False                                # the option still turns it off
+    v.draw_ms_chrom()
+    assert len(v.figMC.axes) == 1 and not v._gcur_artists('MC')
+    core.STYLE['grad']['ms'] = True
+
+
+@pytest.mark.parametrize('name', ['light', 'dark'])
+def test_stylesheet_builds_with_its_images(qapp, name):
+    theme.set(name)
+    try:
+        css = theme.stylesheet('#8C2155')
+        for key in ('window', 'card', 'border', 'sel'):
+            assert theme.T[key] in css
+        paths = [p for p in css.split('url(')[1:]]
+        assert paths
+        for p in paths:
+            f = p.split(')')[0]
+            assert os.path.isfile(f) and os.path.isfile(f.replace('.png', '@2x.png')), f
+    finally:
+        theme.set('light')
+
+
+def test_icons_render(qapp):
+    import icons
+    for name in icons._DRAW:
+        ic = icons.icon(name)
+        assert not ic.isNull() and not ic.pixmap(18, 18).isNull(), name
+
+
+def test_labels_are_never_clipped(qapp):
+    import qtwidgets as w
+    f = w.BoundedFloatText(value=1, description='A rather long field description (in)', layout=w.Layout(width='215px'),
+                           style={'description_width': '135px'})
+    need = f._lab.fontMetrics().horizontalAdvance(f.description)
+    assert f._lab.minimumWidth() >= need
+    short = w.BoundedFloatText(value=1, description='Width', style={'description_width': '135px'})
+    assert short._lab.minimumWidth() == 135                         # short labels keep the layout's column width
+
+
+def test_main_window_toolbar_status_bar_and_header(qapp, pda_csv):
+    import lc_viewer
+    import viewer_core as core
+    win = lc_viewer.MainWindow(os.path.abspath(pda_csv))
+    try:
+        tb = win.toolbar
+        texts = [a.text() for a in tb.actions() if a.text()]
+        for want in ('&Open data file…', '&Export CSV', '&Save figures'):
+            assert want in texts
+        assert all(not win.acts[k].icon().isNull() for k in ('open', 'export', 'figures', 'advisor', 'theme'))
+        v = core.app
+        v.tsel.value = 3.0
+        assert win.st_fields['time'].text() == 't = 3.000 min'
+        assert 'PDA' in win.st_fields['file'].text()
+        head_tools = v._ui_parts['top'][0].children[1]
+        assert not head_tools.children                              # file buttons live in the toolbar here
+        v.msg.value = "<span class='pda-err'>Something went wrong</span>"
+        assert 'Something went wrong' in win.st_msg.text()
+        labels = lambda: [tb.widgetForAction(win.acts[k]).text() for k in ('open', 'advisor')]
+        assert labels() == ['Open', 'Method advisor']
+        was_dark = theme.is_dark()
+        win.toggle_theme()
+        assert theme.is_dark() != was_dark
+        assert labels() == ['Open', 'Method advisor']               # short toolbar labels survive a theme switch
+        win.toggle_theme()
+    finally:
+        core.app.close(); win.close()
+        core.HOSTED = False; core.load_async = core.on_open = None

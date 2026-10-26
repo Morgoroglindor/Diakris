@@ -45,6 +45,13 @@ Code from a newer notebook: viewer_core.py is edited directly now, so it is no l
 
 Dark mode: View > Theme (light / dark / follow system) in both programs; theme.py holds the colours. Switching while the
   program runs recolours everything (qtwidgets.refresh_theme), and on Windows the title bar follows the chosen theme (Qt 6.8+).
+Look: theme.py builds one application stylesheet from the theme colours (buttons, fields, drop-downs, tabs, scroll bars,
+  menus, tables; its small arrow / check images are drawn at start-up) and sets Segoe UI; icons.py draws the toolbar icons.
+  The viewer page is made of cards (plots, peaks, map) under a header with the file details; the window has a toolbar
+  (Open, Browse, previous / next file, Export CSV, Save figures, Method advisor, light / dark, help) and a status bar
+  (messages, file, cursor time, %B, channel).
+%B on the MS chromatograms: on by default (curve, axis and the guide at the MS cursor), like on the PDA chromatogram;
+  tab Gradient (%B) > "Also on the MS chromatograms" turns it off.
 Window: size / position are remembered per program; File > Open recent (last 8 files); Navigate menu: Ctrl+Left / Ctrl+Right
   move the time cursor, Ctrl+PgUp / Ctrl+PgDn open the previous / next file of the folder. These settings live in the registry
   (HKCU\Software\LCViewer); LCV_SETTINGS_FILE=file.ini moves them to a file (the tests do this).

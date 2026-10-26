@@ -30,6 +30,7 @@ def _axes_x_extent(fig_or_sub, ax):
 def test_combined_figure_has_four_panels_with_aligned_time_axes(lcms):
     v = lcms
     import viewer_core as core
+    saved = dict(core.STYLE['grad'])
     core.STYLE['grad'].update(show=True, source='manual', manual='0:5, 8:95', axis=True, ms=False)   # %B axis on the PDA plot only
     try:
         v.redraw()
@@ -44,7 +45,7 @@ def test_combined_figure_has_four_panels_with_aligned_time_axes(lcms):
         assert subs[1].axes[0].get_xlabel() == 'Wavelength (nm)' and subs[3].axes[0].get_xlabel() == 'm/z'
         assert len(subs[0].axes) == 2                                                  # chromatogram + its %B axis
     finally:
-        core.STYLE['grad'].update(source='file', manual='')
+        core.STYLE['grad'].clear(); core.STYLE['grad'].update(saved)
 
 
 def test_combined_figure_leaves_the_screen_alone(lcms):
@@ -72,20 +73,24 @@ def test_save_combined_figure(lcms, tmp_path):
 def test_ms_plots_under_pda_plots_on_screen(lcms):
     v = lcms
     P = v._ui_parts
-    order = v._root.children
-    assert order.index(P['ms']) == order.index(P['pda']) + 1                         # default: one picture
+    plots = P['plots'].children
+    assert plots.index(P['ms']) == plots.index(P['pda']) + 1                         # default: one picture, one card
+    assert P['ms_card'] not in v._root.children
     v.ms_under.value = False
     order = v._root.children
-    assert order.index(P['ms']) > order.index(P['rest'][-1])                         # back in its own section
-    assert P['ms_sec'] in order
+    assert P['ms'] not in P['plots'].children and P['ms'] in P['ms_card'].children
+    assert order.index(P['ms_card']) > order.index(P['peaks'])                       # its own card below the peaks
     v.ms_under.value = True
-    assert v._root.children.index(P['ms']) == v._root.children.index(P['pda']) + 1
+    plots = P['plots'].children
+    assert plots.index(P['ms']) == plots.index(P['pda']) + 1 and not P['ms_card'].children
+    assert P['ms'].qw.isVisibleTo(v._root.qw) or not v._root.qw.isVisible()
 
 
 def test_screen_time_axes_line_up_when_together(lcms):
     v = lcms
     import viewer_core as core
-    core.STYLE['grad'].update(show=True, source='manual', manual='0:5, 8:95', axis=True, ms=False)
+    saved = dict(core.STYLE['grad'])
+    core.STYLE['grad'].update(show=True, source='manual', manual='0:5, 8:95', axis=True, ms=False)   # %B axis on the PDA plot only
     try:
         right = lambda f: f.axes[0].get_position().x1 * f.get_size_inches()[0]
         v.ms_under.value = True
@@ -93,7 +98,7 @@ def test_screen_time_axes_line_up_when_together(lcms):
         v.ms_under.value = False                                                       # apart: each uses its own width
         assert right(v.figC) < right(v.figMC)
     finally:
-        core.STYLE['grad'].update(source='file', manual='')
+        core.STYLE['grad'].clear(); core.STYLE['grad'].update(saved)
         v.ms_under.value = True
 
 

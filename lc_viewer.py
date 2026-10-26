@@ -17,6 +17,7 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, 'w')
 
+import numpy as np
 from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
@@ -76,44 +77,164 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QtWidgets.QFrame.Shape.NoFrame)
         self.setCentralWidget(self.scroll)
+        self._actions()
         self._menu()
+        self._toolbar()
+        self._statusbar()
+        core.HOSTED = True                                      # the viewer's file buttons live in this window's toolbar
         core.on_open = self._opened
         core.load_async = self._load_async
         theme.listeners.append(core.refresh_theme)
+        theme.listeners.append(self._retheme)
         self.load_first(path)
 
-    # ------------------------------------------------------------------------------------------ menu
+    # ------------------------------------------------------------------------------------------ actions, menu, toolbar
+    def _actions(self):
+        """The commands, shared by the menu, the toolbar and the keyboard: (text, icon, shortcut, tooltip, slot)."""
+        V = lambda name, *a: (lambda: getattr(core.app, name)(*a))
+        spec = dict(
+            open=('&Open data file…', 'open', QtGui.QKeySequence.StandardKey.Open, 'Open a data file (Ctrl+O)', V('native_open')),
+            folder=('Open Agilent .D / Waters .&raw folder…', None, 'Ctrl+Shift+O', None, self.open_folder),
+            browse=('&Browse folder', 'browse', 'Ctrl+B', 'Show / hide the file list of this folder (Ctrl+B)',
+                    V('toggle_browser')),
+            prev=('&Previous file in the folder', 'prev', 'Ctrl+PgUp', 'Previous file in this folder (Ctrl+PgUp)',
+                  V('neighbour_file', -1)),
+            next=('&Next file in the folder', 'next', 'Ctrl+PgDown', 'Next file in this folder (Ctrl+PgDn)',
+                  V('neighbour_file', 1)),
+            export=('&Export CSV', 'export', 'Ctrl+E', 'Export the datasets ticked in the Export data tab (Ctrl+E)', V('export')),
+            figures=('&Save figures', 'figure', 'Ctrl+S', 'Save the figures ticked in the Save figures tab (Ctrl+S)',
+                     self.save_figures),
+            advisor=('Send chromatogram to &method advisor…', 'advisor', 'Ctrl+M',
+                     'Open the method advisor with this chromatogram and its gradient (Ctrl+M)', self.to_advisor),
+            theme=('Switch light / dark', 'theme', 'Ctrl+Shift+L', 'Switch between the light and the dark theme (Ctrl+Shift+L)',
+                   self.toggle_theme),
+            help=('&About / how to use', 'help', 'F1', 'How to use the program (F1)', self.show_help),
+        )
+        self.acts = {}
+        for key, (text, ic, sc, tip, slot) in spec.items():
+            a = QtGui.QAction(text, self)
+            if sc:
+                a.setShortcut(QtGui.QKeySequence(sc))
+            if tip:
+                a.setToolTip(tip); a.setStatusTip(tip)
+            a.icon_name = ic
+            a.triggered.connect(slot)
+            self.acts[key] = a
+        self._set_icons()
+
+    def _set_icons(self):
+        import icons
+        for a in self.acts.values():
+            if a.icon_name:
+                a.setIcon(icons.icon(a.icon_name))
+
     def _menu(self):
+        A = self.acts
         m = self.menuBar().addMenu('&File')
-        a = m.addAction('&Open data file…'); a.setShortcut(QtGui.QKeySequence.StandardKey.Open)
-        a.triggered.connect(lambda: core.app.native_open())
-        a = m.addAction('Open Agilent .D / Waters .&raw folder…'); a.setShortcut('Ctrl+Shift+O')
-        a.triggered.connect(self.open_folder)
+        m.addAction(A['open']); m.addAction(A['folder']); m.addAction(A['browse'])
         self.recent_menu = m.addMenu('Open &recent')
         self.recent_menu.aboutToShow.connect(self._fill_recent)
-        a = m.addAction('&Export CSV'); a.setShortcut('Ctrl+E')
-        a.triggered.connect(lambda: core.app.export())
+        m.addSeparator()
+        m.addAction(A['export']); m.addAction(A['figures'])
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')                # in a text field these keys keep their usual meaning
         for label, key, fn in (('Previous time point', 'Ctrl+Left', lambda: core.app.btn_b1.qw.click()),
-                               ('Next time point', 'Ctrl+Right', lambda: core.app.btn_f1.qw.click()),
-                               (None, None, None),
-                               ('Previous file in the folder', 'Ctrl+PgUp', lambda: core.app.neighbour_file(-1)),
-                               ('Next file in the folder', 'Ctrl+PgDown', lambda: core.app.neighbour_file(1))):
-            if label is None:
-                nm.addSeparator(); continue
+                               ('Next time point', 'Ctrl+Right', lambda: core.app.btn_f1.qw.click())):
             a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(fn)
+        nm.addSeparator(); nm.addAction(A['prev']); nm.addAction(A['next'])
         vm = self.menuBar().addMenu('&View')
-        theme.add_menu(self, vm)
+        self.theme_menu = theme.add_menu(self, vm)
+        vm.addAction(A['theme'])
         a = vm.addAction('Save figures in the dark theme too'); a.setCheckable(True)
         a.toggled.connect(lambda on: setattr(core, 'SAVE_LIGHT', not on))
         tl = self.menuBar().addMenu('&Tools')
-        a = tl.addAction('Send chromatogram to &method advisor…'); a.triggered.connect(self.to_advisor)
+        tl.addAction(A['advisor'])
         a = tl.addAction('Open method &advisor (empty)'); a.triggered.connect(lambda: self._advisor())
         h = self.menuBar().addMenu('&Help')
-        a = h.addAction('&About / how to use'); a.triggered.connect(
-            lambda: QtWidgets.QMessageBox.about(self, APP_NAME, HELP_HTML))
+        h.addAction(A['help'])
+        a = h.addAction('Open the &log folder'); a.triggered.connect(
+            lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(applog.LOG_DIR)))
+
+    def _toolbar(self):
+        A = self.acts
+        tb = self.addToolBar('Main')
+        tb.setObjectName('main_toolbar')
+        tb.setMovable(False); tb.setFloatable(False)
+        tb.setIconSize(QtCore.QSize(18, 18))
+        tb.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        tb.toggleViewAction().setVisible(False)
+        short = dict(open='Open', browse='Browse', export='Export CSV', figures='Save figures', advisor='Method advisor')
+        icon_only = ('prev', 'next', 'theme', 'help')
+        for key in ('open', 'browse', 'prev', 'next', None, 'export', 'figures', None, 'advisor', 'stretch', 'theme', 'help'):
+            if key is None:
+                tb.addSeparator(); continue
+            if key == 'stretch':
+                sp = QtWidgets.QWidget(); sp.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding,
+                                                           QtWidgets.QSizePolicy.Policy.Preferred)
+                tb.addWidget(sp); continue
+            if key in short:
+                A[key].setIconText(short[key])                 # the toolbar's label (the menu keeps the full text)
+            tb.addAction(A[key])
+            if key in icon_only:
+                tb.widgetForAction(A[key]).setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.toolbar = tb
+
+    def _statusbar(self):
+        sb = self.statusBar()
+        sb.setSizeGripEnabled(False)
+        self.st_msg = QtWidgets.QLabel(); self.st_msg.setTextFormat(QtCore.Qt.TextFormat.RichText)
+        sb.addWidget(self.st_msg, 1)
+        self.st_fields = {}
+        for key, tip in (('file', 'The open file'), ('time', 'Time cursor'), ('grad', '%B at the time cursor (pump programme)'),
+                         ('chan', 'Wavelength of the live channel')):
+            lab = QtWidgets.QLabel(); lab.setToolTip(tip)
+            sb.addPermanentWidget(lab)
+            self.st_fields[key] = lab
+
+    def _hook_viewer(self, v):
+        """Status bar fields follow the viewer that was just opened."""
+        upd = lambda _ch=None: self._update_status()
+        v.tsel.observe(upd, 'value'); v.wl_s.observe(upd, 'value')
+        v.msg.observe(lambda ch: self._show_msg(ch['new']), 'value')
+        self._show_msg(v.msg.value)
+        self._update_status()
+
+    def _show_msg(self, h):
+        import qtwidgets
+        self.st_msg.setText(qtwidgets._qt_html(h or ''))
+
+    def _update_status(self):
+        v = core.app
+        if v is None:
+            return
+        src, f = v.ds.source, self.st_fields
+        kind = 'LC-MS' if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
+        f['file'].setText(f"{kind}  ·  {len(v.ds.t)} spectra  ·  {v.ds.t[-1]:.1f} min")
+        f['time'].setText(f't = {v.tsel.value:.3f} min')
+        gc = core.grad_curve(v.ds.grad)
+        y = float(np.interp(v.tsel.value, gc[0], gc[1], left=np.nan, right=np.nan)) if gc is not None else float('nan')
+        f['grad'].setText(f'%B {y:.1f}' if y == y else '')
+        f['grad'].setVisible(y == y)
+        f['chan'].setText(f'λ {v.wl_s.value:.0f} nm')
+
+    def _retheme(self):
+        self._set_icons()
+        self._show_msg(core.app.msg.value if core.app is not None else '')
+
+    def toggle_theme(self):
+        k = 'light' if theme.is_dark() else 'dark'
+        theme.save_pref(k); theme.apply(QtWidgets.QApplication.instance(), k)
+        for key, a in getattr(self.theme_menu, 'theme_actions', {}).items():
+            a.setChecked(key == k)
+
+    def save_figures(self):
+        v = core.app
+        v.save_figures()
+        self.statusBar().showMessage(QtGui.QTextDocumentFragment.fromHtml(v.sv_info.value).toPlainText().replace('\n', ' '), 8000)
+
+    def show_help(self):
+        QtWidgets.QMessageBox.about(self, APP_NAME, HELP_HTML)
 
     def _advisor(self, **kw):
         import method_advisor
@@ -182,6 +303,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _opened(self, source):
         self.setWindowTitle(f'{os.path.basename(source.path.rstrip("/" + os.sep))} - {APP_NAME}')
         add_recent(source.path)
+        if core.app is not None:
+            self._hook_viewer(core.app)
 
     def _fill_recent(self):
         self.recent_menu.clear()

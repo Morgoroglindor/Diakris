@@ -44,6 +44,7 @@ def set_accent(color):
     """Accent colour of primary buttons / slider handles (the viewer's 'Cursor / accent' style colour)."""
     global ACCENT
     ACCENT = color
+    theme.set_accent(color)                                # check boxes, focus rings and selected tabs use it too
     for wd in list(_accent_users):
         try:
             wd._restyle()
@@ -151,9 +152,12 @@ def _margins(spec):
 
 # ------------------------------------------------------------------------------------------ HTML -> Qt rich text
 def _cls():
-    return {'pda-note': f"color:{theme.T['muted']};", 'pda-meta': f"color:{theme.T['muted']};",
-            'pda-err': f"color:{theme.T['err']};", 'pda-title': 'font-size:15pt;font-weight:600;',
-            'pda-section': 'font-size:12pt;font-weight:600;', 'pda-sub': 'font-weight:600;', 'pda-lines': ''}
+    T = theme.T
+    return {'pda-note': f"color:{T['muted']};", 'pda-meta': f"color:{T['muted']};",
+            'pda-err': f"color:{T['err']};", 'pda-title': f"font-size:15pt;font-weight:600;color:{T['text']};",
+            'pda-section': f"font-size:10.5pt;font-weight:600;color:{T['text']};",
+            'pda-sub': f"font-weight:600;color:{T['text']};", 'pda-lines': '',
+            'pda-chip': f"background-color:{T['sel']};color:{T['accent_fg']};font-weight:600;"}
 
 
 def _qt_html(s):
@@ -161,7 +165,19 @@ def _qt_html(s):
     s = re.sub(r'<style>.*?</style>', '', s or '', flags=re.S)
     cls = _cls()
     s = re.sub(r"<span class='pda-sw' style='background:([^']+)'></span>", r"<span style='color:\1'>&#9632;</span>&nbsp;", s)
-    s = s.replace("<table class='pda-table'>", "<table cellspacing='0' cellpadding='3' width='100%'>")
+    if "<table class='pda-table'>" in s:                    # data tables: header band and zebra rows in theme colours
+        T = theme.T
+        s = s.replace("<table class='pda-table'>", "<table cellspacing='0' cellpadding='4' width='100%'>")
+        s = s.replace('<thead><tr>', f"<thead><tr bgcolor='{T['header']}'>")
+        th = f"style='color:{T['muted']};font-weight:600;'"
+        s = s.replace("<th class='l'>", f"<th align='left' {th}>").replace("<th class=''>", f"<th align='right' {th}>")
+        head, sep, body = s.partition('<tbody>')
+        n = [0]
+
+        def zebra(_m):
+            n[0] += 1
+            return f"<tr bgcolor='{T['zebra'] if n[0] % 2 == 0 else T['base']}'>"
+        s = head + sep + re.sub(r'<tr>', zebra, body)
     s = s.replace("<th class='l'>", "<th align='left'>").replace("<th class=''>", "<th align='right'>")
     s = s.replace("<td class='l'>", "<td align='left'>").replace("<td class=''>", "<td align='right'>")
     s = s.replace('<td>', "<td align='right'>")
@@ -425,10 +441,16 @@ class _Described(Widget):
         self._description = v or ''
         self._lab.setText(self._description)
         self._lab.setVisible(bool(self._description))
+        self._fit_label()
+
+    def _fit_label(self):
+        """The label keeps its layout width, but never less than its text needs (a clipped label reads badly)."""
+        need = self._lab.fontMetrics().horizontalAdvance(self._description) + 6 if self._description else 0
+        self._lab.setMinimumWidth(max(_px(self.style.description_width) or 80, need))
 
     def _style_changed(self, key):
         if key == 'description_width' and hasattr(self, '_lab'):
-            self._lab.setMinimumWidth(_px(self.style.description_width) or 80)
+            self._fit_label()
         else:
             self._restyle()
 
@@ -529,6 +551,8 @@ class Box(Widget):
         m = _margins(self.layout.padding) or _margins(self.layout.margin)
         if m is not None and hasattr(self, '_lay'):
             self._lay.setContentsMargins(*m)
+        if _px(self.layout.gap) is not None and hasattr(self, '_lay') and not self._flow:   # CSS gap: space between children
+            self._lay.setSpacing(_px(self.layout.gap))
 
     def _class_added(self, name):
         q = self._inner
@@ -542,7 +566,12 @@ class Box(Widget):
             self._apply_layout()
         elif name == 'pda-nav':
             q.setObjectName('pdaNav')
-            self._lay.setContentsMargins(6, 4, 6, 4)
+            self._lay.setContentsMargins(8, 5, 8, 5)
+        elif name == 'pda-card':                           # a white (dark: raised) panel on the page
+            q.setObjectName('pdaCard')
+            self._lay.setContentsMargins(12, 10, 12, 12)
+            if not self._flow:
+                self._lay.setSpacing(6)
         elif name == 'pda-head':
             q.setObjectName('pdaHead')
             _accent_users.add(self)
@@ -556,8 +585,10 @@ class Box(Widget):
             q.setStyleSheet(f"background:{T['base']};")
         elif 'pda-nav' in self._classes:
             q.setStyleSheet(f"#pdaNav{{background:{T['alt']};border:1px solid {T['rule']};border-radius:6px;}}")
+        elif 'pda-card' in self._classes:
+            q.setStyleSheet(f"#pdaCard{{background:{T['card']};border:1px solid {T['rule']};border-radius:8px;}}")
         elif 'pda-head' in self._classes:
-            q.setStyleSheet(f'#pdaHead{{border-bottom:2px solid {ACCENT};}}')
+            q.setStyleSheet('#pdaHead{background:transparent;}')
 
     def _restyle(self):                                    # accent colour changed
         if 'pda-head' in self._classes:
@@ -751,15 +782,29 @@ class HTML(Widget):
     def _retheme(self):
         if self.qw is not None:
             self.qw.setText(_qt_html(self._value))
+            if 'pda-h' in self._classes:
+                self._restyle()
+
+    def _class_added(self, name):
+        if name == 'pda-h':                                # a section title on a card, with an accent mark
+            _accent_users.add(self)
+            self._restyle()
+
+    def _restyle(self):
+        if self.qw is not None and 'pda-h' in self._classes:
+            # (Qt paints a one-sided border only after a full 'border' declaration)
+            self.qw.setStyleSheet(f"QLabel{{font-size:10.5pt;font-weight:600;color:{theme.T['text']};"
+                                  f"border:0px solid transparent;border-left:3px solid {ACCENT};padding:1px 0 1px 8px;}}")
 
     @property
     def value(self): return self._value
 
     @value.setter
     def value(self, v):
-        self._value = v
+        old, self._value = self._value, v
         if self.qw is not None:
             self.qw.setText(_qt_html(v))
+        self._notify('value', old, v)                      # like the other widgets (the status bar mirrors messages)
 
 
 class Button(Widget):
@@ -968,9 +1013,14 @@ class _Slider(QtWidgets.QSlider):
 
 
 def _slider_css(color):
-    return (f"QSlider::groove:horizontal{{height:4px;background:{theme.T['groove']};border-radius:2px;}}"
-            f'QSlider::sub-page:horizontal{{background:{color};border-radius:2px;opacity:150;}}'
-            f'QSlider::handle:horizontal{{background:{color};width:12px;height:12px;margin:-4px 0;border-radius:6px;}}')
+    T = theme.T
+    return (f"QSlider{{min-height:20px;}}"
+            f"QSlider::groove:horizontal{{height:4px;background:{T['groove']};border-radius:2px;}}"
+            f'QSlider::sub-page:horizontal{{background:{color};border-radius:2px;}}'
+            f"QSlider::handle:horizontal{{background:{color};width:12px;height:12px;margin:-6px 0;border-radius:8px;"
+            f"border:2px solid {T['card']};}}"
+            f"QSlider::handle:horizontal:hover{{background:{QtGui.QColor(color).lighter(120).name()};}}"
+            f"QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled{{background:{T['disabled']};}}")
 
 
 class FloatSlider(_Described):
@@ -1098,11 +1148,13 @@ class _RangeBar(QtWidgets.QWidget):
         cy = self.height() / 2
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QtGui.QColor(theme.T['groove'])); p.drawRoundedRect(QtCore.QRectF(self.PAD, cy - 2, self.width() - 2 * self.PAD, 4), 2, 2)
-        p.setBrush(QtGui.QColor(self._color))
+        col = QtGui.QColor(self._color) if self.isEnabled() else QtGui.QColor(theme.T['disabled'])
+        p.setBrush(col)
         x0, x1 = self._x(self._lo), self._x(self._hi)
         p.drawRoundedRect(QtCore.QRectF(x0, cy - 2, max(x1 - x0, 1), 4), 2, 2)
+        p.setPen(QtGui.QPen(QtGui.QColor(theme.T['card']), 2))                # same handles as the single sliders
         for x in (x0, x1):
-            p.drawEllipse(QtCore.QPointF(x, cy), 6, 6)
+            p.drawEllipse(QtCore.QPointF(x, cy), 7, 7)
 
     def mousePressEvent(self, e):
         x = e.position().x(); p = self._p(x)

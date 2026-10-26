@@ -1,31 +1,42 @@
 """
-theme.py - light / dark colours shared by the LC viewer and the method advisor.
+theme.py - light / dark look shared by the LC viewer and the method advisor.
 
     theme.T            current colours (a dict that is updated in place when the theme changes)
     theme.set('dark')  switch; theme.listeners are called by theme.apply() afterwards
     theme.make_app()   QApplication with the saved theme (Light, Dark or Follow system)
 
+The look is Qt's Fusion style with a complete palette and one application stylesheet (stylesheet()) built from T, so
+every control - buttons, fields, drop-downs, tabs, scroll bars, menus, tables - follows the theme. The small arrow and
+check-mark images the stylesheet needs are drawn at start-up (no image files ship with the program).
 The choice is kept per user (QSettings: the registry on Windows).
 """
 import os
 import sys
+import tempfile
 
-# light / midlight / mid / dark / shadow: the bevel and frame shades Qt's Fusion style draws tab panes, frames, scroll bars
-# and spin-box arrows with (left unset they keep Qt's light defaults, which show as pale lines and slabs on the dark theme).
-# accent_fg: the accent as text / marks on the background; grad: the %B curve; btn_off: a disabled coloured button.
-LIGHT = dict(name='light', window='#F6F5F8', base='#FFFFFF', alt='#F4F3F6', text='#222222', button='#ECEAF0',
-             muted='#6B6F78', rule='#D8D4DD', err='#B3261E', groove='#D8D4DD', tip='#FFFFE0', disabled='#9A9AA2',
+# Surfaces: window = the page behind everything, card = the panels on it (and the plot background, so plots sit on their
+# card seamlessly), base = fields and tables, alt = secondary panels (control bars), button = push buttons.
+# light / midlight / mid / dark / shadow: the bevel shades Fusion still uses for a few frames.
+# accent_fg: the accent as text / marks on the page; grad: the %B curve; btn_off: a disabled coloured button;
+# sel: selected rows / menu items; header: table headers; zebra: every other table row.
+LIGHT = dict(name='light', window='#F2F1F5', card='#FFFFFF', base='#FFFFFF', alt='#F7F6F9', text='#1F2024',
+             button='#FFFFFF', hover='#EFEDF3', pressed='#E3E0E9', border='#CFCAD6', muted='#6B6F78', rule='#E3DFE8',
+             err='#B3261E', ok='#2E7D32', groove='#DCD8E1', tip='#FFFFFF', disabled='#A3A3AB',
              light='#FFFFFF', midlight='#F3F1F5', mid='#B9B5C0', dark='#9E9AA6', shadow='#6E6A75',
+             header='#F5F3F8', zebra='#FAF9FC', sel='#F5E6ED', scroll='#CBC6D2', scroll_hover='#A9A3B3',
              fig_bg='white', fig_fg='black', fig_grid='0.88', ink='#222222', link='#8C2155',
-             accent_fg='#8C2155', grad='#2E7D32', btn_off='#C9C6CE', btn_off_text='#F4F3F6')
-DARK = dict(name='dark', window='#1F2026', base='#15161B', alt='#272932', text='#E6E6EA', button='#2F313A',
-            muted='#A0A6B1', rule='#3B3E49', err='#FF8A80', groove='#3B3E49', tip='#2F313A', disabled='#6E727C',
-            light='#3D404B', midlight='#34363F', mid='#24262D', dark='#111216', shadow='#000000',
-            fig_bg='#17181D', fig_fg='#E6E6EA', fig_grid='0.22', ink='#F2F2F4', link='#E58FB5',
-            accent_fg='#E58FB5', grad='#66BB6A', btn_off='#3B3E49', btn_off_text='#7C808B')
+             accent_fg='#8C2155', grad='#2E7D32', btn_off='#DAD6E0', btn_off_text='#F7F6F9')
+DARK = dict(name='dark', window='#131417', card='#1B1C21', base='#111215', alt='#202127', text='#E6E6EA',
+            button='#272930', hover='#31333B', pressed='#3B3E48', border='#3B3E48', muted='#A0A6B1', rule='#2D2F37',
+            err='#FF8A80', ok='#81C784', groove='#3B3E49', tip='#272930', disabled='#6E727C',
+            light='#3D404B', midlight='#34363F', mid='#24262D', dark='#0B0B0D', shadow='#000000',
+            header='#202127', zebra='#17181C', sel='#432636', scroll='#3B3E48', scroll_hover='#4E525E',
+            fig_bg='#1B1C21', fig_fg='#E6E6EA', fig_grid='0.25', ink='#F2F2F4', link='#E58FB5',
+            accent_fg='#E58FB5', grad='#66BB6A', btn_off='#31333B', btn_off_text='#6E727C')
 
 T = dict(LIGHT)
 listeners = []                                             # callables run after a theme change
+current_accent = '#8C2155'                                 # the viewer's accent colour (Display tab), used by the stylesheet
 
 
 def set(name):
@@ -92,12 +103,13 @@ def resolve(pref, app):
         return 'light'
 
 
-def palette(accent='#8C2155'):
+def palette(accent=None):
     """A complete palette for the current theme: every role Fusion paints with, in every colour group."""
     from PyQt6.QtGui import QColor, QPalette
+    accent = accent or current_accent
     p = QPalette()
     R, G = QPalette.ColorRole, QPalette.ColorGroup
-    for role, key in ((R.Window, 'window'), (R.WindowText, 'text'), (R.Base, 'base'), (R.AlternateBase, 'alt'),
+    for role, key in ((R.Window, 'window'), (R.WindowText, 'text'), (R.Base, 'base'), (R.AlternateBase, 'zebra'),
                       (R.Text, 'text'), (R.Button, 'button'), (R.ButtonText, 'text'), (R.ToolTipBase, 'tip'),
                       (R.ToolTipText, 'text'), (R.PlaceholderText, 'disabled'), (R.Link, 'link'), (R.LinkVisited, 'link'),
                       (R.Light, 'light'), (R.Midlight, 'midlight'), (R.Mid, 'mid'), (R.Dark, 'dark'), (R.Shadow, 'shadow'),
@@ -115,23 +127,181 @@ def palette(accent='#8C2155'):
     return p
 
 
+# ------------------------------------------------------------------------------------------- stylesheet images
+def _assets(accent):
+    """Small images the stylesheet refers to (drop-down / spin arrows, check mark, radio dot), drawn for the current
+    theme into a cache folder at 1x and 2x (Qt picks name@2x.png on high-DPI screens). Returns {name: path}."""
+    from PyQt6.QtCore import QPointF, Qt
+    from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
+    folder = os.path.join(tempfile.gettempdir(), 'lcviewer_style', f"{T['name']}_{accent.lstrip('#')}")
+    os.makedirs(folder, exist_ok=True)
+
+    def chevron(p, s, up):                                 # a 10 x 10 chevron, pointing down (or up)
+        y0, y1 = (6.5, 3.5) if up else (3.5, 6.5)
+        path = QPainterPath(QPointF(2.5 * s, y0 * s)); path.lineTo(5 * s, y1 * s); path.lineTo(7.5 * s, y0 * s)
+        p.drawPath(path)
+
+    def check(p, s):
+        path = QPainterPath(QPointF(2.3 * s, 5.2 * s)); path.lineTo(4.2 * s, 7.1 * s); path.lineTo(7.8 * s, 3.0 * s)
+        p.drawPath(path)
+
+    def dot(p, s):
+        p.setBrush(p.pen().color()); p.setPen(Qt.PenStyle.NoPen); p.drawEllipse(QPointF(5 * s, 5 * s), 2.2 * s, 2.2 * s)
+
+    jobs = {'down': (chevron, False, T['muted']), 'up': (chevron, True, T['muted']),
+            'down_off': (chevron, False, T['disabled']), 'up_off': (chevron, True, T['disabled']),
+            'check': (check, None, '#FFFFFF'), 'check_off': (check, None, T['btn_off_text']), 'dot': (dot, None, '#FFFFFF')}
+    out = {}
+    for name, (fn, arg, col) in jobs.items():
+        for scale, suffix in ((1, ''), (2, '@2x')):
+            path = os.path.join(folder, f'{name}{suffix}.png')
+            if not os.path.exists(path):
+                img = QImage(10 * scale, 10 * scale, QImage.Format.Format_ARGB32_Premultiplied)
+                img.fill(Qt.GlobalColor.transparent)
+                p = QPainter(img); p.setRenderHint(QPainter.RenderHint.Antialiasing)
+                pen = QPen(QColor(col), 1.5 * scale); pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.setPen(pen)
+                fn(p, scale) if arg is None else fn(p, scale, arg)
+                p.end(); img.save(path)
+        out[name] = os.path.join(folder, f'{name}.png').replace('\\', '/')
+    return out
+
+
+def stylesheet(accent=None):
+    """The application stylesheet for the current theme."""
+    from PyQt6.QtGui import QColor
+    a = accent or current_accent
+    A = _assets(a)
+    a_hover = QColor(a).lighter(118).name()
+    t = dict(T, a=a, a_hover=a_hover, **{f'img_{k}': v for k, v in A.items()})
+    return """
+QMainWindow, QDialog {{ background: {window}; }}
+QToolTip {{ background: {tip}; color: {text}; border: 1px solid {border}; padding: 5px 7px; border-radius: 4px; }}
+
+/* buttons */
+QPushButton {{ background: {button}; color: {text}; border: 1px solid {border}; border-radius: 5px; padding: 3px 10px;
+              min-height: 18px; }}
+QPushButton:hover {{ background: {hover}; }}
+QPushButton:pressed {{ background: {pressed}; }}
+QPushButton:checked {{ background: {sel}; border-color: {a}; color: {accent_fg}; }}
+QPushButton:disabled {{ background: {window}; color: {disabled}; border-color: {rule}; }}
+QPushButton:default {{ border-color: {a}; }}
+
+/* text fields, spin boxes, drop-downs */
+QLineEdit, QAbstractSpinBox, QComboBox {{ background: {base}; color: {text}; border: 1px solid {border}; border-radius: 4px;
+              padding: 2px 6px; min-height: 18px; selection-background-color: {a}; selection-color: white; }}
+QLineEdit:hover, QAbstractSpinBox:hover, QComboBox:hover {{ border-color: {scroll_hover}; }}
+QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus, QComboBox:on {{ border-color: {a}; }}
+QLineEdit:disabled, QAbstractSpinBox:disabled, QComboBox:disabled {{ background: {window}; color: {disabled}; border-color: {rule}; }}
+QAbstractSpinBox {{ padding-right: 16px; }}
+QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {{ subcontrol-origin: border; width: 16px; border: none;
+              background: transparent; }}
+QAbstractSpinBox::up-button {{ subcontrol-position: top right; }}
+QAbstractSpinBox::down-button {{ subcontrol-position: bottom right; }}
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover {{ background: {hover}; }}
+QAbstractSpinBox::up-arrow {{ image: url({img_up}); width: 8px; height: 8px; }}
+QAbstractSpinBox::down-arrow {{ image: url({img_down}); width: 8px; height: 8px; }}
+QAbstractSpinBox::up-arrow:disabled, QAbstractSpinBox::up-arrow:off {{ image: url({img_up_off}); }}
+QAbstractSpinBox::down-arrow:disabled, QAbstractSpinBox::down-arrow:off {{ image: url({img_down_off}); }}
+QComboBox {{ padding-right: 20px; }}
+QComboBox::drop-down {{ subcontrol-origin: padding; subcontrol-position: center right; width: 20px; border: none; }}
+QComboBox::down-arrow {{ image: url({img_down}); width: 10px; height: 10px; }}
+QComboBox::down-arrow:disabled {{ image: url({img_down_off}); }}
+QComboBox QAbstractItemView {{ background: {card}; border: 1px solid {border}; padding: 3px; outline: none;
+              selection-background-color: {sel}; selection-color: {text}; }}
+
+/* check boxes, radio buttons */
+QCheckBox, QRadioButton {{ spacing: 7px; }}
+QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {border}; background: {base}; }}
+QCheckBox::indicator {{ border-radius: 4px; }}
+QRadioButton::indicator {{ border-radius: 8px; }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {a}; }}
+QCheckBox::indicator:checked {{ background: {a}; border-color: {a}; image: url({img_check}); }}
+QRadioButton::indicator:checked {{ background: {a}; border-color: {a}; image: url({img_dot}); }}
+QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {window}; border-color: {rule}; }}
+QCheckBox::indicator:checked:disabled {{ background: {btn_off}; border-color: {btn_off}; image: url({img_check_off}); }}
+QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled}; }}
+
+/* tabs */
+QTabWidget::pane {{ background: {card}; border: 1px solid {rule}; border-radius: 6px; top: -1px; }}
+QTabBar {{ qproperty-drawBase: 0; }}
+QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent;
+              padding: 6px 11px 5px 11px; margin-right: 1px; }}
+QTabBar::tab:hover {{ color: {text}; background: {hover}; border-top-left-radius: 4px; border-top-right-radius: 4px; }}
+QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {a}; background: transparent; }}
+QTabBar::tab:disabled {{ color: {disabled}; }}
+QTabBar QToolButton {{ background: {card}; border: 1px solid {rule}; border-radius: 3px; }}
+
+/* scroll bars */
+QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0; }}
+QScrollBar::handle:vertical {{ background: {scroll}; border-radius: 4px; min-height: 32px; margin: 2px 3px; }}
+QScrollBar::handle:horizontal {{ background: {scroll}; border-radius: 4px; min-width: 32px; margin: 3px 2px; }}
+QScrollBar::handle:hover {{ background: {scroll_hover}; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
+QAbstractScrollArea::corner {{ background: transparent; }}
+
+/* menus, tool bar, status bar */
+QMenuBar {{ background: {window}; color: {text}; padding: 2px 4px; }}
+QMenuBar::item {{ background: transparent; padding: 4px 9px; border-radius: 4px; }}
+QMenuBar::item:selected, QMenuBar::item:pressed {{ background: {hover}; }}
+QMenu {{ background: {card}; color: {text}; border: 1px solid {border}; padding: 4px; }}
+QMenu::item {{ padding: 5px 26px 5px 24px; border-radius: 4px; }}
+QMenu::item:selected {{ background: {sel}; }}
+QMenu::item:disabled {{ color: {disabled}; }}
+QMenu::separator {{ height: 1px; background: {rule}; margin: 4px 8px; }}
+QMenu::indicator {{ width: 13px; height: 13px; left: 6px; border-radius: 3px; }}
+QMenu::indicator:checked {{ background: {a}; image: url({img_check}); }}
+QToolBar {{ background: {window}; border: none; border-bottom: 1px solid {rule}; padding: 3px 8px; spacing: 2px; }}
+QToolBar::separator {{ background: {rule}; width: 1px; margin: 5px 6px; }}
+QToolButton {{ background: transparent; color: {text}; border: 1px solid transparent; border-radius: 5px; padding: 4px 7px; }}
+QToolButton:hover {{ background: {hover}; border-color: {rule}; }}
+QToolButton:pressed, QToolButton:checked {{ background: {pressed}; }}
+QToolButton:disabled {{ color: {disabled}; }}
+QStatusBar {{ background: {window}; color: {muted}; border-top: 1px solid {rule}; }}
+QStatusBar::item {{ border: none; }}
+QStatusBar QLabel {{ color: {muted}; padding: 0 6px; }}
+
+/* lists, tables, text views */
+QAbstractItemView {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
+              alternate-background-color: {zebra}; selection-background-color: {sel}; selection-color: {text};
+              gridline-color: {rule}; outline: none; }}
+QHeaderView::section {{ background: {header}; color: {muted}; border: none; border-bottom: 1px solid {rule};
+              border-right: 1px solid {rule}; padding: 4px 6px; font-weight: 600; }}
+QTableCornerButton::section {{ background: {header}; border: none; border-bottom: 1px solid {rule}; }}
+QPlainTextEdit, QTextEdit {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
+              selection-background-color: {a}; }}
+QGroupBox {{ border: 1px solid {rule}; border-radius: 6px; margin-top: 16px; padding: 8px 6px 6px 6px; }}
+QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; color: {muted};
+              font-weight: 600; }}
+QSplitter::handle {{ background: {window}; }}
+QSplitter::handle:hover {{ background: {a}; }}
+QSplitter::handle:horizontal {{ width: 5px; }}
+QSplitter::handle:vertical {{ height: 5px; }}
+QProgressBar {{ background: {base}; border: 1px solid {rule}; border-radius: 4px; text-align: center; color: {text}; }}
+QProgressBar::chunk {{ background: {a}; border-radius: 3px; }}
+QScrollArea {{ background: transparent; border: none; }}
+""".format(**t)
+
+
 _applying = False
 current_pref = 'system'                                    # what apply() last applied (not necessarily what is saved)
 
 
-def apply(app, pref=None, accent='#8C2155', notify=True):
-    """Apply 'light' / 'dark' / 'system' to the application palette (and tell the open windows)."""
-    global _applying, current_pref
+def apply(app, pref=None, accent=None, notify=True):
+    """Apply 'light' / 'dark' / 'system' to the application palette and stylesheet (and tell the open windows)."""
+    global _applying, current_pref, current_accent
     if _applying:                                          # setColorScheme below re-enters through colorSchemeChanged
         return
     _applying = True
     try:
         pref = current_pref = pref or load_pref()
+        current_accent = accent or current_accent
         _set_scheme(app, pref)
         set(resolve(pref, app))
-        app.setPalette(palette(accent))
-        # Fusion paints tab pages in a brightened button colour: a pale slab on the dark theme. Use the panel colour.
-        app.setStyleSheet(f"QTabWidget::pane{{background:{T['alt']};border:1px solid {T['rule']};top:-1px;}}")
+        app.setPalette(palette())
+        app.setStyleSheet(stylesheet())
         if notify:
             for fn in list(listeners):
                 try:
@@ -140,6 +310,20 @@ def apply(app, pref=None, accent='#8C2155', notify=True):
                     pass
     finally:
         _applying = False
+
+
+def set_accent(color):
+    """The viewer's accent colour changed (Display tab): restyle the controls that use it (focus rings, check boxes,
+    selected tabs). Before the QApplication exists it is only remembered."""
+    global current_accent
+    if color == current_accent:
+        return
+    current_accent = color
+    from PyQt6.QtWidgets import QApplication
+    app = QApplication.instance()
+    if app is not None and not _applying:
+        app.setPalette(palette())
+        app.setStyleSheet(stylesheet())
 
 
 def _set_scheme(app, pref):
@@ -163,11 +347,23 @@ def resource(name):
     return None
 
 
-def make_app(argv, name, accent='#8C2155'):
+def ui_font():
+    """The interface font: Segoe UI on Windows (the system's own), else the platform default."""
+    from PyQt6.QtGui import QFont, QFontDatabase
+    f = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
+    if sys.platform == 'win32' and 'Segoe UI' in QFontDatabase.families():
+        f = QFont('Segoe UI')
+    f.setPointSizeF(9.0)
+    f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return f
+
+
+def make_app(argv, name, accent=None):
     from PyQt6 import QtGui, QtWidgets
     app = QtWidgets.QApplication(argv)
     app.setApplicationName(name)
     app.setStyle('Fusion')                                 # same look everywhere
+    app.setFont(ui_font())
     apply(app, accent=accent, notify=False)
     try:                                                   # follow the operating system when 'system' is chosen
         from PyQt6.QtCore import QTimer
@@ -175,7 +371,7 @@ def make_app(argv, name, accent='#8C2155'):
         # choice may lag behind). Deferred: Qt resets the palette for the new system scheme after this signal.
         app.styleHints().colorSchemeChanged.connect(
             lambda _s: current_pref == 'system' and QTimer.singleShot(
-                0, lambda: current_pref == 'system' and apply(app, 'system', accent=accent)))
+                0, lambda: current_pref == 'system' and apply(app, 'system')))
     except AttributeError:                                 # Qt before 6.5: no system scheme to follow
         pass
     ico = resource('lcviewer.ico')
@@ -193,6 +389,7 @@ def add_menu(window, menubar_menu, on_change=None):
     for label, key in (('&Light', 'light'), ('&Dark', 'dark'), ('&Follow system', 'system')):
         a = QAction(label, window, checkable=True); a.setChecked(key == cur); grp.addAction(a); sub.addAction(a)
         a.triggered.connect(lambda _c=False, k=key: (save_pref(k), apply(window_app(window), k), on_change and on_change()))
+    sub.theme_actions = {k: a for a, (_l, k) in zip(grp.actions(), (('', 'light'), ('', 'dark'), ('', 'system')))}
     return sub
 
 

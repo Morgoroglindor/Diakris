@@ -19,7 +19,7 @@ from matplotlib.collections import PolyCollection, LineCollection
 from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image as PILImage
 from lcd_reader import LCDFile
-from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER
+from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER, KIND_NAMES
 from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline
 
 # folder of the program (next to the .exe when frozen): where pda_style.json lives
@@ -32,6 +32,7 @@ SAVE_LIGHT = True                  # saved figures use the light theme even when
 log = logging.getLogger('lcviewer')
 app = None                         # viewer of the open file (each viewer holds its own Dataset in .ds)
 on_open = None                     # optional callback(source) called after another file was opened from the viewer
+HOSTED = False                     # True in the desktop program: its toolbar / status bar carry the file buttons and messages
 load_async = None                  # optional loader(path, done(ds), fail(exc)) that reads files off the GUI thread
 
 import html, traceback, fnmatch, time, struct, json, csv, copy
@@ -71,7 +72,7 @@ N_PAL, N_PIN = 10, 8
 # ------------------------------------------------------------------------------------------------ %B gradient overlay
 # The pump's %B time programme is stored in the method inside the .lcd file (LCDFile.method_gradient); it can also be
 # typed in. It is drawn on a second y-axis over the chromatogram. All settings live in STYLE['grad'].
-GRAD_DEFAULT = dict(show=True, ms=False, source='file', manual='', delay=0.0, color='#2E7D32', width=1.3, ls='--',
+GRAD_DEFAULT = dict(show=True, ms=True, source='file', manual='', delay=0.0, color='#2E7D32', width=1.3, ls='--',
                     alpha=0.9, fill=False, fill_alpha=0.10, behind=True, points=False, axis=True, follow=True,
                     label='%B', ymin=0.0, ymax=100.0, csv=True,
                     cursor=True, cdot=True, clabel=True, cdec=1, cfollow=True, ccolor='#8C2155', cwidth=1.6, cls='-', nav=True)
@@ -759,8 +760,8 @@ class PDAApp:
         self.fb_info = w.HTML()
         self._fb_kind = {}; self._fb_folder = self.fb_path.value
         # ---- explorer-style file browser (extra controls)
-        self.fb_up = w.Button(description='⬆', tooltip='Parent folder', layout=px(40))
-        self.fb_refresh = w.Button(description='⟳', tooltip='Refresh the list', layout=px(40))
+        self.fb_up = w.Button(description='↑', tooltip='Parent folder', layout=px(40))
+        self.fb_refresh = w.Button(description='↻', tooltip='Refresh the list', layout=px(40))
         self.fb_quick = w.Dropdown(options=self._quick_places(), value=None, layout=px(200))
         self.fb_find = w.Text(value='', placeholder='Search data files by name (* works as wildcard)', continuous_update=False,
                               layout=grow())
@@ -912,7 +913,7 @@ class PDAApp:
     def _build_tabs(self):
         row = lambda *c, **k: w.HBox(list(c), layout=w.Layout(align_items='center', flex_flow='row wrap', **k))
         note = lambda s: w.HTML(f"<div class='pda-note' style='margin-top:4px'>{s}</div>")
-        page = lambda *c: w.VBox(list(c), layout=w.Layout(min_height='190px', padding='4px 2px'))
+        page = lambda *c: w.VBox(list(c), layout=w.Layout(min_height='190px', padding='10px 12px 10px 12px'))
         cols = lambda a, b: w.HBox([w.VBox(a, layout=w.Layout(width='56%')), w.VBox(b, layout=w.Layout(width='42%'))],
                                    layout=w.Layout(justify_content='space-between'))
         channel = page(cols(
@@ -976,6 +977,8 @@ class PDAApp:
         for p, nm in (('spec', 'UV-Vis spectrum'), ('mss', 'Mass spectrum')):
             if p in self.pw:
                 sub_pages.append(self._panel_page(p, sub, row, note)); sub_names.append(nm)
+        for sp in sub_pages:                                 # room inside the inner tab panel
+            sp.layout.padding = '8px 10px 8px 10px'
         self.st_tabs = w.Tab(children=sub_pages)
         for i, n in enumerate(sub_names):
             self.st_tabs.set_title(i, n)
@@ -1053,7 +1056,7 @@ class PDAApp:
         sub = lambda s: w.HTML(f"<div class='pda-sub'>{s}</div>")
         self._glock = True
         self.g_show = w.Checkbox(True, description='Show the %B gradient over the chromatogram', indent=False, layout=px(330))
-        self.g_ms = w.Checkbox(False, description='Also on the MS chromatograms', indent=False, layout=px(250))
+        self.g_ms = w.Checkbox(True, description='Also on the MS chromatograms', indent=False, layout=px(250))
         self.g_src = w.ToggleButtons(options=[('From the .lcd method', 'file'), ('Typed in', 'manual')], value='file',
                                      style={'button_width': '150px'})
         self.g_man = w.Text(value='', placeholder='time:%B points, e.g.  0:10, 40:50, 41:95, 51:95, 53:5, 63:5',
@@ -1166,8 +1169,10 @@ class PDAApp:
             self._glock = False
 
     # ---- %B at the time cursor: guide line + dot + label on the graph (animated, so cheap to move) and a readout in the control bar
-    def _make_gcur(self, ax2, v0, v1):
-        g = STYLE['grad']; self._gcur = []; self._gcfg = None
+    def _make_gcur(self, ax2, v0, v1, key='C'):
+        """The %B guide of chromatogram `key` ('C' = PDA, 'MC' = MS) on its %B axis ax2 (None: no overlay there)."""
+        g = STYLE['grad']
+        self._gcurs = dict(getattr(self, '_gcurs', {}), **{key: None})   # a new dict: a combined figure must not touch these
         if ax2 is None or not g['cursor']:
             return
         col = grad_color() if g['cfollow'] else g['ccolor']                # the guide follows the gradient colour
@@ -1176,25 +1181,29 @@ class PDAApp:
         dot = ax2.plot([], [], 'o', color=col, ms=5.5, animated=True, zorder=21, clip_on=False)[0] if g['cdot'] else None
         txt = ax2.text(v1, 0, '', color=col, fontsize=STYLE['font_size'], ha='right', va='bottom', animated=True,
                        zorder=22) if g['clabel'] else None
-        self._gcur = [a for a in (line, dot, txt) if a is not None]
-        self._gcfg = (line, dot, txt, v0, v1)
+        self._gcurs[key] = ([a for a in (line, dot, txt) if a is not None], (line, dot, txt, v0, v1))
 
-    def _gcur_update(self, tt):
-        """Move the %B guide to time tt, update the control-bar readout; returns the artists to draw."""
+    def _gcur_artists(self, key='C'):
+        ent = getattr(self, '_gcurs', {}).get(key)
+        return ent[0] if ent else []
+
+    def _gcur_update(self, tt, key='C'):
+        """Move the %B guide of chromatogram `key` to time tt (and, for the PDA one, the control-bar readout);
+        returns the artists to draw."""
         g = STYLE['grad']; gc = grad_curve(self.ds.grad)
         y = float(np.interp(tt, gc[0], gc[1], left=np.nan, right=np.nan)) if gc is not None else float('nan')
         ok = y == y
-        if getattr(self, 'g_now', None) is not None:
+        if key == 'C' and getattr(self, 'g_now', None) is not None:
             col = grad_color()
             s = f"<span style='color:{col};font-weight:600'>%B {y:.{g['cdec']}f}</span>" if (ok and g['nav']) else ''
             if self.g_now.value != s:
                 self.g_now.value = s
-        cfg = getattr(self, '_gcfg', None)
-        if not cfg:
+        ent = getattr(self, '_gcurs', {}).get(key)
+        if not ent:
             return []
-        line, dot, txt, v0, v1 = cfg
+        arts, (line, dot, txt, v0, v1) = ent
         show = ok and g['show']
-        for a in self._gcur:
+        for a in arts:
             a.set_visible(show)
         if show:
             line.set_data([tt, v1], [y, y])
@@ -1206,7 +1215,7 @@ class PDAApp:
                 txt.set_position((v1 - 0.006 * (v1 - v0), y + (-1 if top else 1) * 0.015 * rng))
                 txt.set_va('top' if top else 'bottom')
                 txt.set_text(f"{y:.{g['cdec']}f}%")
-        return [a for a in self._gcur if a.get_visible()]
+        return [a for a in arts if a.get_visible()]
 
     @staticmethod
     def _grad_text(pts):
@@ -1460,16 +1469,36 @@ class PDAApp:
         return len(refs)
 
     def _head_html(self):
-        meta = (f"{len(self.ds.t)} spectra, {self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min, {self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"
-                + (f", MS with {len(self.ds.source.events)} event(s)" if self.ms_ok else ", PDA only"))
-        return CSS + f"<div class='pda-title'>{html.escape(self.ds.source.name)}</div><div class='pda-meta'>{meta}</div>"
+        src = self.ds.source
+        kind = 'LC-MS' if self.ms_ok else ('PDA' if len(self.ds.wl) > 2 else 'Trace')
+        fmt = getattr(src, 'format', '') or KIND_NAMES.get(kind_of(src.path) or '', '')
+        bits = [f"{len(self.ds.t)} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min",
+                f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"]
+        if self.ms_ok:
+            bits.append(f"MS: {len(src.events)} event{'s' if len(src.events) != 1 else ''}")
+        if fmt:
+            bits.append(html.escape(fmt))
+        return (CSS + f"<div class='pda-title'>{html.escape(src.name)}</div>"
+                f"<div class='pda-meta'><span class='pda-chip'>&nbsp;{kind}&nbsp;</span>&nbsp;&nbsp;"
+                + ' &nbsp;·&nbsp; '.join(bits) + '</div>')
+
+    @staticmethod
+    def _section(title):
+        """A section title on a card (with an accent mark)."""
+        h = w.HTML(title); h.add_class('pda-h')
+        return h
+
+    @staticmethod
+    def _card(kids=()):
+        c = w.VBox(list(kids), layout=w.Layout(width='100%')); c.add_class('pda-card')
+        return c
 
     def _build_ui(self):
         self.head_html = w.HTML(self._head_html())
-        head = w.HBox([self.head_html,
-                       w.HBox([self.msg, self.btn_prevf, self.btn_open, self.btn_nextf, self.btn_native, self.btn_exp],
-                              layout=w.Layout(align_items='center'))],
-                      layout=w.Layout(justify_content='space-between', width='100%'))
+        # in the desktop program the file buttons are in the window's toolbar and messages in its status bar
+        tools = [] if HOSTED else [self.msg, self.btn_prevf, self.btn_open, self.btn_nextf, self.btn_native, self.btn_exp]
+        head = w.HBox([self.head_html, w.HBox(tools, layout=w.Layout(align_items='center'))],
+                      layout=w.Layout(justify_content='space-between', width='100%', padding='2px 4px 0 4px'))
         head.add_class('pda-head')
         lab = lambda s: w.Label(s, layout=w.Layout(width='72px'))
         left = w.VBox([w.HBox([lab('Time (min)'), self.btn_b10, self.btn_b1, self.tsel, self.btn_f1, self.btn_f10],
@@ -1488,7 +1517,7 @@ class PDAApp:
                                 rowf(self.fb_open, self.fb_close, self.fb_native, self.fb_keep), self.fb_info],
                                layout=w.Layout(display='none'))
         self.fb_panel.add_class('pda-nav')
-        sec = lambda s: w.HTML(f"<div class='pda-section'>{s}</div>")
+        sec = self._section
         self.img_spec.layout.width = '100%'
         axl = lambda s: w.Label(s, layout=w.Layout(width='62px'))
         # the Y row wraps (Auto Y / Reset under the slider) in narrow windows rather than widening the spectrum column:
@@ -1502,7 +1531,9 @@ class PDAApp:
         P = self._ui_parts = dict(
             top=[head, self.fb_panel, self.log],
             pda=w.HBox([self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
-            nav=nav, rest=[self.tabs, sec('Peaks'), self.status, table], heat=[sec('Time × wavelength map'), self.img_heat])
+            nav=nav, tabs=self.tabs, table=table, plots=self._card(),
+            peaks=self._card([sec('Peaks'), self.status, table]),
+            heat=self._card([sec('Time × wavelength map'), self.img_heat]))
         if self.ms_ok:
             msl = w.VBox([w.HBox([lab('Time (min)'), self.ms_b10, self.ms_b1, self.ms_t, self.ms_f1, self.ms_f10],
                                  layout=w.Layout(align_items='center'))], layout=w.Layout(width=f'{COL_L - 0.6:.2f}%'))
@@ -1510,26 +1541,31 @@ class PDAApp:
                           self.ms_avg], layout=w.Layout(width=f'{COL_R - 0.6:.2f}%'))
             msnav = w.HBox([msl, msr], layout=w.Layout(justify_content='space-between'))
             msnav.add_class('pda-nav'); self._cols.append((msl, msr))
-            P.update(ms_sec=sec('Mass spectrometry'), msnav=msnav,
+            P.update(ms_sec=sec('Mass spectrometry'), msnav=msnav, ms_card=self._card(),
                      ms=w.HBox([self.img_msc, self.img_mss], layout=w.Layout(width='100%', align_items='flex-start')))
         if getattr(self.ds.source, 'note', '') or getattr(self.ds.source, 'format', ''):
             P['top'].insert(1, w.HTML("<div class='pda-note'>" + html.escape(getattr(self.ds.source, 'format', '')) + (': ' if getattr(self.ds.source, 'note', '') else '')
                                       + html.escape(getattr(self.ds.source, 'note', '')) + '</div>'))
-        app = w.VBox(self._arrangement(), layout=w.Layout(width='100%'))
+        app = w.VBox(self._arrangement(), layout=w.Layout(width='100%', padding='8px 12px 12px 12px', gap='10px'))
         app.add_class('pda-app')
         self._root = app; self._apply_layout()
         return app
 
     def _arrangement(self):
-        """Top-to-bottom order of the page. With 'MS plots right under the PDA plots' the four plots form one picture
-        (chromatogram + UV-vis over MS chromatograms + mass spectrum) and both cursor bars follow; otherwise the MS
-        plots have their own section below the peak table."""
+        """Top-to-bottom order of the page: header, the plots card, the control tabs, the peaks card, the map card.
+        With 'MS plots right under the PDA plots' the plots card holds all four plots as one picture (chromatogram +
+        UV-vis over MS chromatograms + mass spectrum) with both cursor bars under them; otherwise the MS plots get a
+        card of their own below the peaks."""
         P = self._ui_parts
         under = self.ms_ok and self.ms_under.value
-        order = P['top'] + [P['pda']] + ([P['ms'], P['nav'], P['msnav']] if under else [P['nav']]) + P['rest']
+        if self.ms_ok:
+            P['ms_card'].children = []                       # release the MS plots before another card takes them
+        P['plots'].children = [P['pda']] + ([P['ms'], P['nav'], P['msnav']] if under else [P['nav']])
+        order = P['top'] + [P['plots'], P['tabs'], P['peaks']]
         if self.ms_ok and not under:
-            order += [P['ms_sec'], P['ms'], P['msnav']]
-        return order + P['heat']
+            P['ms_card'].children = [P['ms_sec'], P['ms'], P['msnav']]
+            order.append(P['ms_card'])
+        return order + [P['heat']]
 
     def _rearrange(self, ch=None):
         if self._root is not None:
@@ -2461,7 +2497,8 @@ class PDAApp:
                 for k in kinds:
                     d = self._fig_for(k); cur = d['cursor']; was = cur.get_visible() if cur is not None else None
                     if cur is not None: cur.set_visible(bool(self.sv_cursor.value))
-                    gprev = [(a, a.get_visible()) for a in getattr(self, '_gcur', [])] if k == 'chrom' else []
+                    gkey = {'chrom': 'C', 'msc': 'MC'}.get(k)
+                    gprev = [(a, a.get_visible()) for a in self._gcur_artists(gkey)] if gkey else []
                     for a, v in gprev: a.set_visible(v and bool(self.sv_cursor.value))
                     try:
                         path = self._unique(os.path.join(folder, f"{self.ds.source.name}_{d['tag']}.{fmt}"))
@@ -2762,7 +2799,7 @@ class PDAApp:
     def blit(self, key, fig, lines, img, tt=None):
         tt = self.tsel.value if tt is None else tt
         for ln in lines: ln.set_xdata([tt, tt])
-        extra = self._gcur_update(tt) if key == 'C' else []
+        extra = self._gcur_update(tt, key) if key in ('C', 'MC') else []
         fig.canvas.restore_region(self.bg[key])
         for ln in lines: fig.draw_artist(ln)
         for a in extra: fig.draw_artist(a)
@@ -2823,7 +2860,7 @@ class PDAApp:
         if lab and not fast:
             label_peaks(ax, marks, v0, v1, y0, y1, axw, AX_H)
         if not fast: minor_ticks(ax)
-        self._make_gcur(draw_gradient(ax, v0, v1, self.ds.grad, False), v0, v1)
+        self._make_gcur(draw_gradient(ax, v0, v1, self.ds.grad, False), v0, v1, 'C')
         ax.set_xlabel('Time (min)')
         ax.set_ylabel({'overlay': y_unit(self.ds.source), 'normalize': y_norm(self.ds.source),
                        'stack': 'Absorbance (mAU, stacked)'}[mode])
@@ -2833,7 +2870,7 @@ class PDAApp:
         panel_label(f, self.ds.source.name)
         if self._compose:                                    # combined figure: a plain (drawn) cursor and %B guide
             ax.axvline(self.tsel.value, color=ACCENT, lw=1.3)
-            for a in self._gcur_update(self.tsel.value):
+            for a in self._gcur_update(self.tsel.value, 'C'):
                 a.set_animated(False)
             return
         self.cur_c = ax.axvline(self.tsel.value, color=ACCENT, lw=1.3, animated=True)
@@ -3015,11 +3052,13 @@ class PDAApp:
             legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.ms_res), 4),
                    borderaxespad=0.15, handlelength=1.6)
         if not fast: minor_ticks(ax)
-        draw_gradient(ax, v0, v1, self.ds.grad, True)
+        self._make_gcur(draw_gradient(ax, v0, v1, self.ds.grad, True), v0, v1, 'MC')
         ax.set_xlabel('Time (min)'); ax.set_ylabel('Normalized intensity' if norm else 'Intensity' + unit)
         panel_label(f, f'MS chromatograms, event {self.ev.value + 1}')
         if self._compose:
             ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3)
+            for a in self._gcur_update(self.ms_t.value, 'MC'):
+                a.set_animated(False)
             return
         self.cur_ms = ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3, animated=True)
         f.canvas.draw(); self.bg['MC'] = f.canvas.copy_from_bbox(f.bbox)
