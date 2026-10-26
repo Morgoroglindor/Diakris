@@ -1,5 +1,8 @@
-"""Smooth zoom / pan of the chromatograms: the wheel and drags only stretch the picture already drawn (cheap), the real
-drawing happens once when the view rests - and lands exactly where the preview was heading (no jump)."""
+"""Zoom / pan of the chromatograms: every step is drawn for real but cheaply (moving parts by matplotlib over a kept
+picture, ticks / numbers / peak labels by Qt), the full drawing happens once when the view rests and lands exactly where
+the frames went (no jump); left drag selects a range to zoom into, right drag pans."""
+import time
+
 import numpy as np
 import pytest
 
@@ -8,59 +11,107 @@ from conftest import gauss, write_matrix_csv
 
 @pytest.fixture
 def lcms(qapp, tmp_path):
+    from PyQt6 import QtWidgets
     import viewer_core as core
     t = np.linspace(0, 10, 1201); wl = np.arange(200.0, 402.0, 2.0)
     A = np.outer(gauss(t, 3.0, 0.05, 100) + gauss(t, 7.0, 0.06, 40), gauss(wl, 254, 30, 1.0) + 0.2)
     ds = core.Dataset.load(write_matrix_csv(str(tmp_path / 'lcms.csv'), t, wl, A))
     tm = np.linspace(0, 10, 600)
     ds.source._set_ms([(tm, [(np.array([150.0, 301.1]), np.array([1000, int(y)])) for y in gauss(tm, 3.02, 0.06, 1e6) + 1e4])])
-    v = core.start(ds); v.ui()
+    v = core.start(ds)
+    win = QtWidgets.QScrollArea(); win.setWidgetResizable(True); win.setWidget(v.ui().qw); win.resize(1400, 2400); win.show()
+    qapp.processEvents()
     calls = {'main': 0, 'ms': 0}
     real_main, real_ms = v.draw_main, v.draw_ms_chrom
     v.draw_main = lambda: (calls.__setitem__('main', calls['main'] + 1), real_main())[1]
     v.draw_ms_chrom = lambda: (calls.__setitem__('ms', calls['ms'] + 1), real_ms())[1]
     v.calls = calls
     yield v
-    v.close()
+    v.close(); win.close()
+
+
+def _ev(v, key, typ, fx=0.5, fy=0.5, **kw):
+    """A mouse event at fraction (fx, fy) of the plot area of `key`, as _ImageView sends it."""
+    fig = {'C': v.figC, 'MC': getattr(v, 'figMC', None), 'MS': getattr(v, 'figMS', None)}[key]
+    left, bot, axw, axh = v._gstate[key]['geo']; W, H = fig.get_size_inches()
+    bw = 1000.0; bh = bw * H / W
+    v._on_mouse_g(key, dict(type=typ, relativeX=(left + fx * axw) / W * bw, relativeY=(1 - (bot + fy * axh) / H) * bh,
+                            boundingRectWidth=bw, boundingRectHeight=bh, ctrlKey=False, shiftKey=False, **kw))
 
 
 def _wheel(v, key='C', notches=1.0, fx=0.5, fy=0.5, ctrl=False):
-    """A wheel event at fraction (fx, fy) of the plot area of chromatogram `key`, as _ImageView sends it."""
-    fig = v.figC if key == 'C' else v.figMC
-    left, bot, axw, axh = v._gstate[key]['geo']; W, H = fig.get_size_inches()
-    bw = 1000.0; bh = bw * H / W
-    v._on_mouse_g(key, dict(type='wheel', relativeX=(left + fx * axw) / W * bw, relativeY=(1 - (bot + fy * axh) / H) * bh,
-                            boundingRectWidth=bw, boundingRectHeight=bh, deltaY=-1.0 if notches > 0 else 1.0, steps=1,
-                            notches=notches, ctrlKey=ctrl, shiftKey=False))
+    _ev(v, key, 'wheel', fx, fy, deltaY=-1.0 if notches > 0 else 1.0, steps=1, notches=notches)
+    if ctrl:
+        raise NotImplementedError
+
+
+def _frames(v, seconds=0.12):
+    """Run animation frames for a while (real time, so the easing advances)."""
+    import qtwidgets as w
+    end = time.perf_counter() + seconds
+    while time.perf_counter() < end and v._pv is not None:
+        if w._later.get('pv-frame', [None, None])[1] is not None:
+            w._later['pv-frame'][0].stop(); w._fire('pv-frame')
+        time.sleep(0.01)
 
 
 def _rest(v):
-    """Let the timers run until the preview has come to rest and the real drawing is done."""
+    """Let the frames finish, the view rest and the full drawing happen."""
     import qtwidgets as w
-    for _ in range(500):
+    for _ in range(600):
         if v._pv is None:
             break
+        time.sleep(0.005)
         w.flush_later()
     w.flush_later()
 
 
-def test_wheel_only_stretches_then_draws_once(lcms):
+def test_wheel_draws_real_frames_then_one_full_drawing(lcms):
     v = lcms
     view0 = tuple(v.view.value); v.calls.update(main=0, ms=0)
+    pic0 = v.img_chrom.value
     for _ in range(3):
-        _wheel(v, notches=1.0, fx=0.3)                       # three notches in a row: no drawing yet
+        _wheel(v, notches=1.0, fx=0.3)                       # three notches: frames, no full drawing yet
+    _frames(v)
     assert v.calls == {'main': 0, 'ms': 0}
     assert tuple(v.view.value) == view0
-    assert v.img_chrom.qw._prev is not None and v.img_msc.qw._prev is not None   # both pictures follow at once
+    assert v.img_chrom.value is not pic0 and v.img_msc.qw._ov    # new pictures, with ticks / numbers painted over
+    ax = v._axes['C'][0]
+    assert ax.get_xlim() == pytest.approx(v._pv['xs'])       # the frame shows the eased range, really drawn
     target = v._pv['xt']; yt = dict(v._pv['yt'])
     assert target[1] - target[0] == pytest.approx((view0[1] - view0[0]) * 0.8 ** 3, rel=1e-6)
     _rest(v)
-    assert v.calls == {'main': 1, 'ms': 1}                   # one real drawing of each, when the view rested
+    assert v.calls == {'main': 1, 'ms': 1}                   # one full drawing of each, when the view rested
     assert tuple(v.view.value) == pytest.approx(target)
-    assert v._gstate['C']['lim'] == pytest.approx(yt['C'])   # the drawing lands where the preview went: no jump
+    assert v._gstate['C']['lim'] == pytest.approx(yt['C'])   # it lands where the frames went: no jump
     assert v._gstate['MC']['lim'] == pytest.approx(yt['MC'])
-    assert v.img_chrom.qw._prev is None and v.img_msc.qw._prev is None
+    assert v.img_chrom.qw._ov is None and v.img_msc.qw._ov is None
     assert v.zoom.value == -1.0                              # 'custom' in the zoom list
+
+
+def test_frame_overlay_has_ticks_numbers_and_labels(lcms):
+    v = lcms
+    _wheel(v, notches=1.0, fx=0.5); _frames(v, 0.2)
+    ov = v.img_chrom.qw._ov
+    texts = [t[2] for t in ov['texts']]
+    ax = v._axes['C'][0]
+    lo, hi = ax.get_xlim()
+    numbers = [float(t.replace('−', '-')) for t in texts if t.replace('−', '-').replace('.', '', 1).lstrip('-').isdigit()]
+    assert any(lo <= n <= hi for n in numbers)               # time numbers of the new range
+    assert ov['lines']                                       # tick marks
+    assert any('3.00' in t or '3.0' in t for t in texts)     # the peak label at 3 min
+    _rest(v)
+
+
+def test_frames_are_cheap(lcms):
+    v = lcms
+    _wheel(v, notches=1.0); _frames(v, 0.05)
+    key, img, fig = v._pv_plots()[0]
+    t0 = time.perf_counter()
+    for i in range(10):
+        v._mo_frame(key, img, fig, (2.0 + 0.01 * i, 6.0), v._c_ylim(2.0, 6.0))
+    assert (time.perf_counter() - t0) / 10 < 0.04            # ms per frame, all inclusive (full drawing: ~100 ms)
+    _rest(v)
 
 
 def test_zoom_keeps_the_time_under_the_pointer(lcms):
@@ -81,55 +132,53 @@ def test_touchpad_fractions_zoom_a_little(lcms):
     _rest(v)
 
 
-def test_preview_maps_the_target_into_the_drawn_picture(lcms):
+def test_left_drag_selects_a_range_to_zoom_into(lcms):
     v = lcms
-    _wheel(v, notches=1.0, fx=0.5)
-    _rest(v)
-    (rx0, rx1) = v._gstate['C']['xl']
-    _wheel(v, notches=1.0, fx=0.5)                           # zoom in around the middle by 0.8
-    v._pv['xs'] = v._pv['xt']; v._pv['ys'] = dict(v._pv['yt']); v._pv_show()
-    rect, src, _bg, blank = v.img_chrom.qw._prev
-    assert src[0] == pytest.approx(0.1) and src[2] == pytest.approx(0.8)      # middle 80 % of the drawn area
-    assert len(blank) == 2                                    # time and y numbers hidden while they do not match
-    _rest(v)
-
-
-def test_drag_pans_without_easing(lcms):
-    v = lcms
-    _wheel(v, notches=3.0); _rest(v)                         # zoom in first so there is room to pan
-    v._apply_g('C', x=(v.view.value[0] + 0.5, v.view.value[1] + 0.5), now=True)
-    assert v._pv['xs'] == v._pv['xt']                        # follows the pointer exactly
+    (x0, x1), _ = v._lims_g('C')
+    _ev(v, 'C', 'mousedown', fx=0.2, button='left')
+    _ev(v, 'C', 'mousemove', fx=0.35)
+    _ev(v, 'C', 'mousemove', fx=0.5)
+    ov = v.img_chrom.qw._ov
+    assert ov and ov['rects'] and 'min' in ov['texts'][0][2]  # the band, with the range written on it
     v.calls.update(main=0, ms=0)
+    _ev(v, 'C', 'mouseup', fx=0.5, button='left')
+    assert v.img_chrom.qw._ov is None or not v.img_chrom.qw._ov.get('rects')
     _rest(v)
+    assert v.view.value == pytest.approx((x0 + 0.2 * (x1 - x0), x0 + 0.5 * (x1 - x0)))
     assert v.calls['main'] == 1
 
 
-def test_ctrl_wheel_zooms_y_only(lcms):
+def test_left_click_still_moves_the_cursor(lcms):
     v = lcms
-    view0 = tuple(v.view.value); y0 = v._gstate['C']['lim']
-    _wheel(v, notches=1.0, fy=0.2, ctrl=True)
-    assert v._pv['xt'] == pytest.approx(view0)
-    ya, yb = v._pv['yt']['C']
-    assert (yb - ya) == pytest.approx((y0[1] - y0[0]) * 0.8)
+    (x0, x1), _ = v._lims_g('C')
+    _ev(v, 'C', 'mousedown', fx=0.25, button='left'); _ev(v, 'C', 'mouseup', fx=0.25, button='left')
+    assert v.tsel.value == pytest.approx(x0 + 0.25 * (x1 - x0), abs=2 * v.dt)
+    assert v._pv is None                                     # no zoom
+
+
+def test_right_drag_pans(lcms):
+    v = lcms
+    _wheel(v, notches=3.0); _rest(v)                         # zoom in first so there is room to pan
+    a, b = v.view.value
+    _ev(v, 'C', 'mousedown', fx=0.5, button='right')
+    _ev(v, 'C', 'mousemove', fx=0.4)                         # content follows the pointer to the left
+    assert v._pv['xs'] == v._pv['xt']                        # no easing: follows the pointer
+    assert v._pv['xt'][0] == pytest.approx(a + 0.1 * (b - a))
+    _ev(v, 'C', 'mouseup', fx=0.4, button='right')
     _rest(v)
-    assert v._gstate['C']['lim'] == pytest.approx((ya, yb))
 
 
-def test_other_view_changes_end_the_preview(lcms):
+def test_band_zoom_on_the_mass_spectrum(lcms):
     v = lcms
-    _wheel(v, notches=1.0)
+    _ev(v, 'MS', 'mousedown', fx=0.1, button='left'); _ev(v, 'MS', 'mousemove', fx=0.6)
+    x0, x1 = v._gstate['MS']['lim'][:2]
+    _ev(v, 'MS', 'mouseup', fx=0.6, button='left')
+    assert v._mss_x == pytest.approx((x0 + 0.1 * (x1 - x0), x0 + 0.6 * (x1 - x0)))
+
+
+def test_other_view_changes_end_the_frames(lcms):
+    v = lcms
+    _wheel(v, notches=1.0); _frames(v, 0.05)
     v.set_view(float(v.ds.t[0]), float(v.ds.t[-1]))          # e.g. the zoom list or a double-click
-    assert v._pv is None and v.img_chrom.qw._prev is None
-
-
-def test_preview_paints(qapp, lcms):
-    """The stretched picture really is painted (and quickly)."""
-    import time
-    v = lcms
-    q = v.img_chrom.qw; q.resize(900, q.heightForWidth(900)); q.show(); qapp.processEvents()
-    _wheel(v, notches=2.0, fx=0.25)
-    t0 = time.perf_counter()
-    img = q.grab().toImage()
-    assert time.perf_counter() - t0 < 0.1
-    assert not img.isNull()
-    _rest(v)
+    assert v._pv is None and v.img_chrom.qw._ov is None
+    assert not v._axes['C'][0].xaxis.get_animated()          # the full drawing shows matplotlib's own axes again

@@ -1438,7 +1438,8 @@ class _ImageView(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self._pm = None
-        self._prev = None                                  # stand-in view while the plot's range changes (set_preview)
+        self._ov = None                                    # things painted over the picture (set_overlay)
+        self._fonts = {}
         self.handler = None                                # callable(dict) or None
         self._pend = None
         self._timer = QtCore.QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._flush)
@@ -1472,47 +1473,64 @@ class _ImageView(QtWidgets.QWidget):
 
     def minimumSizeHint(self): return QSize(40, 20)
 
-    def set_preview(self, rect=None, src=None, bg='white', blank=()):
-        """Stand-in while the plot's range changes: its plot area `rect` (x, y from the top, width, height as fractions
-        of the picture) shows the part `src` of itself (fractions of that area; it may reach outside it, which shows
-        empty) stretched to fill it. `blank`: more rects (fractions of the picture) painted over, e.g. the axis numbers,
-        which no longer match. Only the picture already drawn is transformed - no plotting - so it can follow the
-        wheel and the mouse at screen rate. None: the picture as drawn."""
-        self._prev = None if rect is None else (rect, src, QtGui.QColor(bg), tuple(blank))
+    def set_overlay(self, ov=None):
+        """Paint over the picture (None: nothing). ov: dict with, in picture pixels (y down),
+            lines=[(x0, y0, x1, y1, width, colour)], rects=[(x, y, w, h, fill colour, fill alpha, edge colour)],
+            texts=[(x, y, text, colour, font family, pixel size, 'left' | 'center' | 'right', 'top' | 'center' | 'bottom' |
+                    'baseline')].
+        The viewer paints tick marks, numbers and peak labels this way while a chromatogram zooms (much cheaper than
+        matplotlib's), and the band of a range selection."""
+        self._ov = ov
         self.update()
+
+    def set_frame(self, data, ov):
+        """A new picture and its overlay at once (one repaint)."""
+        self._ov = ov
+        self.set_png(data)
 
     def paintEvent(self, e):
         if self._pm is None:
             return
         p = QtGui.QPainter(self)
-        # while the view moves (preview) the picture is redrawn every frame: plain scaling is several times cheaper and
-        # looks the same in motion; the real drawing that follows is shown smoothly scaled again
-        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, self._prev is None)
+        # a picture drawn at the size it is shown (zoom frames) needs no smoothing; the full drawings are scaled down
+        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform,
+                        abs(self._pm.width() - self.width() * self.devicePixelRatioF()) > 1)
         h = self.heightForWidth(self.width())
         p.drawPixmap(QRect(0, 0, self.width(), h), self._pm)
-        if self._prev is not None:
-            self._paint_preview(p, self.width(), h)
+        if self._ov:
+            p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
+            p.setRenderHint(QtGui.QPainter.RenderHint.TextAntialiasing)
+            p.scale(self.width() / self._pm.width(), h / self._pm.height())     # picture pixels -> screen
+            self._paint_overlay(p, self._ov)
 
-    def _paint_preview(self, p, W, H):
-        (rx, ry, rw, rh), (sx, sy, sw, sh), bg, blank = self._prev
-        pw, ph = self._pm.width(), self._pm.height()
-        for bx, by, bw_, bh_ in blank:
-            p.fillRect(QtCore.QRectF(bx * W, by * H, bw_ * W, bh_ * H), bg)
-        A = QtCore.QRectF(rx * pw, ry * ph, rw * pw, rh * ph)                # plot area in the picture
-        T = QtCore.QRectF(rx * W, ry * H, rw * W, rh * H)                    # ... and on screen
-        S = QtCore.QRectF(A.x() + sx * A.width(), A.y() + sy * A.height(), sw * A.width(), sh * A.height())
-        if S.width() <= 0 or S.height() <= 0:
-            return
-        p.save()
-        inner = T.adjusted(1.5, 1.5, -1.5, -1.5)                            # keep the axes frame
-        p.setClipRect(inner)
-        p.fillRect(inner, bg)
-        I = S.intersected(A)                                                # what of the source was drawn
-        if not I.isEmpty():
-            kx, ky = T.width() / S.width(), T.height() / S.height()
-            p.drawPixmap(QtCore.QRectF(T.x() + (I.x() - S.x()) * kx, T.y() + (I.y() - S.y()) * ky,
-                                       I.width() * kx, I.height() * ky), self._pm, I)
-        p.restore()
+    def _font(self, family, px):
+        key = (family, round(px * 4))
+        f = self._fonts.get(key)
+        if f is None:
+            f = QtGui.QFont(family); f.setPixelSize(max(1, round(px))); f.setHintingPreference(QtGui.QFont.HintingPreference.PreferNoHinting)
+            self._fonts[key] = f = (f, QtGui.QFontMetricsF(f))
+        return f
+
+    def _paint_overlay(self, p, ov):
+        for x, y, w_, h_, fill, alpha, edge in ov.get('rects', ()):
+            c = QtGui.QColor(fill); c.setAlphaF(alpha)
+            r = QtCore.QRectF(x, y, w_, h_)
+            p.fillRect(r, c)
+            if edge:
+                p.setPen(QtGui.QPen(QtGui.QColor(edge), 1.5)); p.drawLine(r.topLeft(), r.bottomLeft()); p.drawLine(r.topRight(), r.bottomRight())
+        pen = None
+        for x0, y0, x1, y1, width, col in ov.get('lines', ()):
+            if pen is None or pen[0] != (width, col):
+                q = QtGui.QPen(QtGui.QColor(col), width); q.setCapStyle(Qt.PenCapStyle.FlatCap)
+                p.setPen(q); pen = ((width, col), q)
+            p.drawLine(QtCore.QLineF(x0, y0, x1, y1))
+        for x, y, text, col, family, px, ha, va in ov.get('texts', ()):
+            f, fm = self._font(family, px)
+            p.setFont(f); p.setPen(QtGui.QColor(col))
+            w_ = fm.horizontalAdvance(text)
+            x0 = x - {'left': 0, 'center': w_ / 2, 'right': w_}.get(ha, 0)
+            base = {'top': y + fm.ascent(), 'bottom': y - fm.descent(), 'center': y + (fm.ascent() - fm.descent()) / 2}.get(va, y)
+            p.drawText(QtCore.QPointF(x0, base), text)
 
     # ---- mouse -> DOM-like events (the viewer's zoom / pan code was written for these)
     def _flush(self):
@@ -1520,9 +1538,13 @@ class _ImageView(QtWidgets.QWidget):
         if pend is not None and self.handler is not None:
             self.handler(pend)
 
+    _BUTTONS = {Qt.MouseButton.LeftButton: 'left', Qt.MouseButton.RightButton: 'right', Qt.MouseButton.MiddleButton: 'middle'}
+
     def _event(self, typ, e, **extra):
         pos = e.position() if hasattr(e, 'position') else QtCore.QPointF(0, 0)
         mods = e.modifiers()
+        if hasattr(e, 'button') and e.button() in self._BUTTONS:
+            extra.setdefault('button', self._BUTTONS[e.button()])
         return dict(type=typ, relativeX=pos.x(), relativeY=pos.y(), boundingRectWidth=self.width(),
                     boundingRectHeight=self.heightForWidth(self.width()),
                     ctrlKey=bool(mods & Qt.KeyboardModifier.ControlModifier),
@@ -1536,8 +1558,9 @@ class _ImageView(QtWidgets.QWidget):
         return True
 
     def mousePressEvent(self, e):
-        if e.button() == Qt.MouseButton.LeftButton and self._emit_now('mousedown', e):
-            self.setCursor(Qt.CursorShape.ClosedHandCursor)
+        if e.button() in self._BUTTONS and self._emit_now('mousedown', e):
+            self.setCursor(Qt.CursorShape.ClosedHandCursor if e.button() != Qt.MouseButton.LeftButton
+                           else Qt.CursorShape.SizeHorCursor)              # left: select a range, other buttons: pan
 
     def mouseMoveEvent(self, e):                           # a slow redraw must not queue up one call per pixel: keep the last
         if self.handler is not None:
@@ -1591,10 +1614,20 @@ class Image(Widget):
         if self.qw is not None:
             self.qw.set_png(v)
 
-    def preview(self, rect=None, src=None, bg='white', blank=()):
-        """See _ImageView.set_preview: show part of the drawn picture stretched over the plot area (None: as drawn)."""
+    def overlay(self, ov=None):
+        """Paint `ov` over the picture (see _ImageView.set_overlay); None: the picture alone."""
         if self.qw is not None:
-            self.qw.set_preview(rect, src, bg, blank)
+            self.qw.set_overlay(ov)
+
+    def frame(self, data, ov):
+        """A new picture with its overlay, in one repaint (used for the frames of a zoom)."""
+        self._value = data
+        if self.qw is not None:
+            self.qw.set_frame(data, ov)
+
+    def on_screen(self):
+        """Is any of the image visible now (not scrolled away, not hidden)?"""
+        return self.qw is not None and self.qw.isVisible() and not self.qw.visibleRegion().isEmpty()
 
     def set_mouse_handler(self, fn):
         """Receive 'mousedown', 'mousemove', 'mouseup', 'mouseleave', 'dblclick' and 'wheel' events (None = off)."""
