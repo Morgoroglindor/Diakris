@@ -69,9 +69,12 @@ MS baseline and mouse zoom (viewer)
   (pda_tools.find_steps) or typed (tab MS > Break points). Smoothness and asymmetry as in the PDA Baseline tab.
   "Show raw trace and fitted baseline" shows what was subtracted; the CSV export adds raw/baseline columns when
   "Add raw trace + fitted baseline columns" is ticked. Peak detection and integration use the corrected trace.
-  Mouse (Spectrum tab > Mouse on the plots): chromatograms and mass spectrum: wheel = zoom time / m/z, ctrl+wheel or wheel on the
+  Mouse (Spectrum tab > Mouse on the plots), the same on the chromatograms, UV-vis and mass spectrum (each eased in real
+  frames): wheel = zoom time / wavelength / m/z, ctrl+wheel or wheel on the
   axis numbers = zoom Y, left drag across a range = zoom into it (a band shows the range), right / middle drag = pan,
-  click on a chromatogram = move the cursor, double-click or key F = reset (whole run, y automatic).
+  click on a chromatogram = move the cursor, double-click = reset that plot, key F = reset every plot.
+  Wavelength of the live channel: the vertical slider left of the PDA chromatogram (linked to the Channel tab).
+  Mass spectrum: black by default (light on the dark theme); Display tab > Mass spectrum changes it.
 
 Supported data (datasources.py; the viewer and the method advisor open them all)
   Format                         Status

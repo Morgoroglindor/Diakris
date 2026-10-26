@@ -32,6 +32,7 @@ SAVE_LIGHT = True                  # saved figures use the light theme even when
 log = logging.getLogger('lcviewer')
 app = None                         # viewer of the open file (each viewer holds its own Dataset in .ds)
 on_open = None                     # optional callback(source) called after another file was opened from the viewer
+WLCOL_PX = 76                      # width of the wavelength column left of the chromatogram (an equal gap left of the MS one)
 HOSTED = False                     # True in the desktop program: its toolbar / status bar carry the file buttons and messages
 load_async = None                  # optional loader(path, done(ds), fail(exc)) that reads files off the GUI thread
 
@@ -237,7 +238,7 @@ STYLE_DEFAULT = dict(
     line_scale=1.0, axes_width=1.0, tick_dir='in', mirror=True, minor=True, grid=False,
     titles=True, legends=True, bands=True,
     chrom_w=9.4, fig_h=4.4, spec_aspect=1.18, ms_h=3.4, heat_h=2.3, unit='in',
-    accent='#8C2155', ink='#222222', ms_color=mcolors.to_hex('tab:blue'),
+    accent='#8C2155', ink='#222222', ms_color='#000000',
     palette=list(PALETTES['Tableau (default)']), pins=list(PIN_PALETTES['Default']),
     cmap='viridis', fill_alpha=0.3,
     spec={}, mss={}, grad=dict(GRAD_DEFAULT), refs=[], refs_opts=dict(REF_OPTS))                                         # per-plot settings of the UV-Vis and mass spectra (see PANEL_KEYS)
@@ -312,6 +313,8 @@ def panel_style(p):
     else:
         s.update(w=SPEC_W, h=MS_H, annot_size=st['annot_size'] + 0.5, line=0.8 * lw, color=st['ms_color'])
     s.update(st.get(p) or {})
+    if p == 'mss':
+        s['color'] = theme.lighten_ink(s['color'])          # black stems turn light on the dark theme
     return s
 
 
@@ -652,6 +655,12 @@ class PDAApp:
                                   continuous_update=False, readout=False, layout=grow(), **D('Wavelength (nm)'))
         self.wl_t = w.BoundedFloatText(value=self.wl_s.value, min=w0, max=w1, step=0.5, layout=px(80))
         self._links.append(w.jslink((self.wl_s, 'value'), (self.wl_t, 'value')))
+        self.wl_v = w.FloatSlider(value=self.wl_s.value, min=w0, max=w1, step=0.5, continuous_update=False, readout=False,
+                                  orientation='vertical', description='λ (nm)', layout=w.Layout(flex='1 1 auto'))
+        self.wl_v.tooltip = 'Wavelength of the live channel (drag, or click on the bar)'
+        self.wl_vt = w.BoundedFloatText(value=self.wl_s.value, min=w0, max=w1, step=0.5, layout=px(WLCOL_PX))
+        self.wl_vt.tooltip = 'Wavelength of the live channel (nm)'
+        self._links += [w.jslink((self.wl_s, 'value'), (self.wl_v, 'value')), w.jslink((self.wl_s, 'value'), (self.wl_vt, 'value'))]
         self.bw = w.FloatSlider(value=4, min=1, max=60, step=1, continuous_update=False, layout=grow(), **D('Band width (nm)'))
         self.ref_on = w.Checkbox(False, description='Subtract reference at', indent=False, layout=px(170))
         self.ref_wl = w.BoundedFloatText(value=float(self.ds.wl[np.argmin(abs(self.ds.wl - 360))]), min=w0, max=w1, step=1, layout=px(75))
@@ -1528,9 +1537,13 @@ class PDAApp:
                           layout=w.Layout(padding='0 4px'))
         speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
         table = w.VBox([self.table_box]); table.add_class('pda-scroll')
+        # the wavelength column is as tall as the chromatogram picture: label by the title, slider along the plot, value
+        # by the time axis (the 3 columns share the width so the chromatogram and the spectrum keep the same height)
+        wlcol = w.VBox([self.wl_v, self.wl_vt], layout=w.Layout(width=f'{WLCOL_PX}px', padding='6px 0 4px 0'))
+        self.img_chrom.on_resize(lambda _w, h: setattr(wlcol.layout, 'height', f'{max(int(h), 120)}px'))
         P = self._ui_parts = dict(
             top=[head, self.fb_panel, self.log],
-            pda=w.HBox([self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
+            pda=w.HBox([wlcol, self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
             nav=nav, tabs=self.tabs, table=table, plots=self._card(),
             peaks=self._card([sec('Peaks'), self.status, table]),
             heat=self._card([sec('Time × wavelength map'), self.img_heat]))
@@ -1542,7 +1555,8 @@ class PDAApp:
             msnav = w.HBox([msl, msr], layout=w.Layout(justify_content='space-between'))
             msnav.add_class('pda-nav'); self._cols.append((msl, msr))
             P.update(ms_sec=sec('Mass spectrometry'), msnav=msnav, ms_card=self._card(),
-                     ms=w.HBox([self.img_msc, self.img_mss], layout=w.Layout(width='100%', align_items='flex-start')))
+                     ms=w.HBox([w.Label('', layout=w.Layout(width=f'{WLCOL_PX}px')), self.img_msc, self.img_mss],
+                               layout=w.Layout(width='100%', align_items='flex-start')))     # same columns: time axes line up
         if getattr(self.ds.source, 'note', '') or getattr(self.ds.source, 'format', ''):
             P['top'].insert(1, w.HTML("<div class='pda-note'>" + html.escape(getattr(self.ds.source, 'format', '')) + (': ' if getattr(self.ds.source, 'note', '') else '')
                                       + html.escape(getattr(self.ds.source, 'note', '')) + '</div>'))
@@ -2063,6 +2077,7 @@ class PDAApp:
     def set_axes(self, x=None, y=None, auto=None, src=None, draw=True):
         """Set the UV-vis limits (x, y = (low, high)); auto=True returns Y to automatic. `src` names the widget the
         change came from, so that widget is not rewritten while it is being dragged."""
+        self._sv_end('S')
         if x is not None:
             a, b = sorted((float(x[0]), float(x[1]))); lo, hi = float(self.ds.wl[0]), float(self.ds.wl[-1])
             if b - a < 5.0:
@@ -2115,53 +2130,15 @@ class PDAApp:
     def _hook_mouse(self):
         self._mouse = True
         self._mouse_handlers(self.sp_mouse.value)
-        self.sp_mouse_note.value = ("<div class='pda-note'>Wheel over a plot zooms around the pointer (UV-vis: shift = X only, ctrl = Y only). "
-                                    "On the chromatograms and the mass spectrum the wheel zooms time / m/z and Y follows the data; "
-                                    "ctrl+wheel or the wheel over the axis numbers zooms Y. Drag with the left button across a time (m/z) "
-                                    "range to zoom into it; drag with the right button to pan; a click on a chromatogram moves "
-                                    "the cursor; double-click resets.</div>")
+        self.sp_mouse_note.value = ("<div class='pda-note'>The same on every plot (chromatograms, UV-vis and mass spectrum): the wheel zooms "
+                                    "time / wavelength / m/z around the pointer and Y follows the data; ctrl+wheel or the wheel over "
+                                    "the axis numbers zooms Y. Drag with the left button across a range to zoom into it; drag with "
+                                    "the right button to pan; a click on a chromatogram moves the cursor; double-click resets that "
+                                    "plot, the F key every plot.</div>")
 
     def _on_mouse_toggle(self, ch):
         self._mouse_handlers(ch['new'])
         self._drag = self._gdrag = None
-
-    def _pointer(self, e):
-        """Pointer of a DOM event in axes fractions (fx, fy) and the part of the figure it is over."""
-        bw, bh = e.get('boundingRectWidth'), e.get('boundingRectHeight')
-        if not bw or not bh or self._sp_cur is None or 'relativeX' not in e:
-            return None
-        W, H = self.figS.get_size_inches(); G = panel_geom('spec')
-        fx = (e['relativeX'] / bw * W - G['left']) / G['axw']
-        fy = ((1 - e['relativeY'] / bh) * H - G['bot']) / G['axh']
-        if 0 <= fx <= 1 and 0 <= fy <= 1: region = 'axes'
-        elif 0 <= fx <= 1 and fy < 0: region = 'x'          # over the wavelength labels
-        elif 0 <= fy <= 1 and fx < 0: region = 'y'          # over the absorbance labels
-        else: region = None
-        return region, fx, fy
-
-    def _on_mouse(self, e):
-        typ = e.get('type')
-        if typ in ('mouseup', 'mouseleave'):
-            self._drag = None; return
-        p = self._pointer(e)
-        if p is None or p[0] is None:
-            return
-        region, fx, fy = p; x0, x1, y0, y1 = self._sp_cur
-        if typ == 'dblclick':
-            self.reset_axes()
-        elif typ == 'wheel':
-            f = (0.8 if e.get('deltaY', 0) < 0 else 1.25) ** max(int(e.get('steps', 1)), 1)      # wheel up = zoom in
-            zx = region in ('axes', 'x') and not (region == 'axes' and e.get('ctrlKey'))
-            zy = region in ('axes', 'y') and not (region == 'axes' and e.get('shiftKey'))
-            xp, yp = x0 + min(max(fx, 0), 1) * (x1 - x0), y0 + min(max(fy, 0), 1) * (y1 - y0)
-            self.set_axes(x=(xp - (xp - x0) * f, xp + (x1 - xp) * f) if zx else None,
-                          y=(yp - (yp - y0) * f, yp + (y1 - yp) * f) if zy else None)
-        elif typ == 'mousedown':
-            self._drag = dict(region=region, fx=fx, fy=fy, lims=(x0, x1, y0, y1))
-        elif typ == 'mousemove' and self._drag:
-            d = self._drag; sx0, sx1, sy0, sy1 = d['lims']; dx, dy = fx - d['fx'], fy - d['fy']
-            self.set_axes(x=(sx0 - dx * (sx1 - sx0), sx1 - dx * (sx1 - sx0)) if d['region'] in ('axes', 'x') else None,
-                          y=(sy0 - dy * (sy1 - sy0), sy1 - dy * (sy1 - sy0)) if d['region'] in ('axes', 'y') else None)
 
     # -------------------------------------------------------------- display style
     _STYLE_W = (('st_font', 'font'), ('st_fs', 'font_size'), ('st_ls', 'label_size'), ('st_ts', 'title_size'),
@@ -2696,14 +2673,14 @@ class PDAApp:
 
     def _mouse_handlers(self, on):
         mk = lambda key: self._safe(lambda e: self._on_mouse_g(key, e)) if on else None
-        self.img_spec.set_mouse_handler(self._safe(self._on_mouse) if on else None)
+        self.img_spec.set_mouse_handler(mk('S'))
         self.img_chrom.set_mouse_handler(mk('C'))
         if self.ms_ok:
             self.img_msc.set_mouse_handler(mk('MC')); self.img_mss.set_mouse_handler(mk('MS'))
 
     def _ptr_g(self, key, e):
         st = self.__dict__.get('_gstate', {}).get(key, {})
-        fig = {'C': self.figC, 'MC': self.figMC, 'MS': self.figMS}[key]
+        fig = self._plot_of(key)[0]
         bw, bh = e.get('boundingRectWidth'), e.get('boundingRectHeight')
         if not (st.get('geo') and st.get('lim') and bw and bh and 'relativeX' in e):
             return None
@@ -2717,21 +2694,20 @@ class PDAApp:
         return region, fx, fy
 
     def _lims_g(self, key):
-        if key == 'MS':
-            x0, x1, y0, y1 = self._gstate['MS']['lim']
+        if key in ('S', 'MS'):
+            sv = self._svs().get(key)
+            if sv:
+                (x0, x1), (y0, y1) = sv['xt'], sv['yt']
+            else:
+                (x0, x1), (y0, y1) = self._gstate[key]['xl'], self._gstate[key]['lim']
         else:
             pv = self._pv
             (x0, x1), (y0, y1) = (pv['xt'], pv['yt'][key]) if pv else (self.view.value, self._gstate[key]['lim'])
         return (x0, x1), (y0, y1)
 
     def _apply_g(self, key, x=None, y=None, now=False):
-        if key == 'MS':
-            if x is not None:
-                lo, hi = self._ms_mzrange
-                a, b = x; wd = max(b - a, 2.0)
-                a = min(max(a, lo - 20), hi + 20 - wd); self._mss_x = (a, a + wd)
-            if y is not None: self._mss_y = (y[0], y[1])
-            self.draw_ms_spec(); return
+        if key in ('S', 'MS'):
+            return self._sv_move(key, x=x, y=y, now=now)
         if y is not None:
             tag = self.mode.value if key == 'C' else self.ms_norm.value
             self.__dict__.setdefault('_ylim', {})[key] = (tag, y[0], y[1])
@@ -2852,8 +2828,9 @@ class PDAApp:
         dyn, labels = [], []
         for a in sorted([x for x in (ax, ax2) if x is not None], key=lambda x: x.get_zorder()):
             for art in sorted(list(a.lines) + list(a.collections) + list(a.patches) + list(a.texts),
-                              key=lambda x: x.get_zorder()):
-                (labels if isinstance(art, Annotation) else dyn).append(art)
+                              key=lambda x: x.get_zorder()):           # text labels by Qt; arrows stay matplotlib's
+                is_label = isinstance(art, Annotation) and art.arrow_patch is None and art.get_text()
+                (labels if is_label else dyn).append(art)
         moving = dyn + labels + [ax.xaxis, ax.yaxis]
         was = [(a, a.get_animated()) for a in moving]
         style = self._axis_style(fig, ax)                    # read from the full drawing, before hiding the axes
@@ -2899,16 +2876,21 @@ class PDAApp:
                 d['gap'] = abb.y0 - max(b.y1 for b in boxes) if name == 'x' else abb.x0 - max(b.x1 for b in boxes)
             else:
                 d['gap'] = px(t.get_pad()) + (d['len'] if d['dir'] != 'in' else 0)
-            d['font'] = (mcolors.to_hex(lab.get_color()), STYLE['font'], px(lab.get_fontsize()))
+            d['font'] = (mcolors.to_hex(lab.get_color()), lab.get_fontname(), px(lab.get_fontsize()))
             out[name] = d
         return out
 
-    def _mo_frame(self, key, img, fig, x, y):
-        pv = self._pv; ax, ax2 = self._axes[key]
-        m = pv['mo'].get(key)
+    def _mo_frame(self, key, img, fig, x, y, store=None):
+        store = self._pv['mo'] if store is None else store; ax, ax2 = self._axes[key]
+        m = store.get(key)
         if m is None or m['ax'] is not ax:                   # first frame (or the plot was drawn anew meanwhile)
-            m = pv['mo'][key] = self._mo_begin(key, fig, ax, ax2, img)
+            m = store[key] = self._mo_begin(key, fig, ax, ax2, img)
         ax.set_xlim(*x); ax.set_ylim(*y)
+        if key == 'S':                                       # the wavelength ticks follow draw_spec's spacing rule
+            major = next((v for v in (10, 20, 50, 100, 200) if (x[1] - x[0]) / v <= 7), 200)
+            ax.xaxis.set_major_locator(MultipleLocator(major))
+            if STYLE['minor']:
+                ax.xaxis.set_minor_locator(MultipleLocator(major / 2))
         ent = getattr(self, '_gcurs', {}).get(key)
         if ent:                                              # the %B guide reaches the right edge of the new range
             arts, (line, dot, txt, _v0, _v1) = ent
@@ -2972,7 +2954,7 @@ class PDAApp:
                 continue
             dx, dy = ann.xyann if isinstance(ann.xyann, tuple) else (0, 0)
             sxp, syp = T.transform((px_, py_))
-            texts.append((sxp + dx * k, H - syp - dy * k, ann.get_text(), mcolors.to_hex(ann.get_color()), STYLE['font'],
+            texts.append((sxp + dx * k, H - syp - dy * k, ann.get_text(), mcolors.to_hex(ann.get_color()), ann.get_fontname(),
                           ann.get_fontsize() * k, ann.get_ha(), ann.get_va()))
         return dict(lines=lines, texts=texts)
 
@@ -3010,14 +2992,136 @@ class PDAApp:
                 if key in pv['mo']:
                     img.overlay(None)
 
+    # ---- zoom / pan of the UV-vis ('S') and mass ('MS') spectra: each has its own range; frames as for the chromatograms
+    def _svs(self):
+        return self.__dict__.setdefault('_sv', {})
+
+    def _sv_yfixed(self, key):
+        sv = self._svs().get(key)
+        if sv is not None:
+            return sv['yfix'] is not None
+        return (self.sp_ylim if key == 'S' else self._mss_y) is not None
+
+    def _sv_full(self, key):
+        if key == 'S':
+            return self._xfull()
+        mz = self._ms_auto[0]
+        return float(mz.min()) - 10, float(mz.max()) + 10
+
+    def _sv_clamp(self, key, a, b):
+        a, b = sorted((float(a), float(b)))
+        if key == 'S':                                       # as set_axes: at least 5 nm, inside the detector range
+            lo, hi = float(self.ds.wl[0]), float(self.ds.wl[-1])
+            if b - a < 5.0:
+                m = (a + b) / 2; a, b = m - 2.5, m + 2.5
+            if a < lo: a, b = lo, min(lo + (b - a), hi)
+            if b > hi: a, b = max(hi - (b - a), lo), hi
+            return a, b
+        lo, hi = self._ms_mzrange                            # as before: at least 2 m/z, a little beyond the ions
+        wd = max(b - a, 2.0); a = min(max(a, lo - 20), hi + 20 - wd)
+        return a, a + wd
+
+    def _sv_auto_y(self, key, x0, x1):
+        """Automatic y range of a spectrum over x0..x1 (as its drawing makes it)."""
+        if key == 'S':
+            A = self._sp_auto
+            seen = [v[(g >= x0) & (g <= x1)] for g, v in A['series']] + [np.zeros(1)]
+            return nice_ylim(seen, top=0.2 if A['up'] else 0.05, bottom=0.2 if A['down'] else 0.03)
+        mz, it = self._ms_auto
+        vis = (mz >= x0) & (mz <= x1)
+        return 0.0, float((it[vis] if vis.any() else it).max()) * 1.15
+
+    def _sv_move(self, key, x=None, y=None, now=False, auto=False, reset=False):
+        st = self._gstate.get(key, {})
+        if 'xl' not in st or key not in getattr(self, '_axes', {}):          # not drawn yet: apply directly
+            return self._sv_commit(key, self._sv_clamp(key, *x) if x is not None else None, y, auto, reset)
+        svs = self._svs(); sv = svs.get(key)
+        if sv is None:
+            sv = svs[key] = dict(xs=st['xl'], xt=st['xl'], ys=st['lim'], t=time.perf_counter(), last=0.0, mo={},
+                                 yfix=self.sp_ylim if key == 'S' else self._mss_y, reset=False)
+        if x is not None:
+            sv['xt'] = self._sv_clamp(key, *x)
+        if y is not None:
+            sv['yfix'] = tuple(sorted(y))
+        if auto:
+            sv['yfix'] = None
+        sv['reset'] = reset
+        sv['yt'] = sv['yfix'] or self._sv_auto_y(key, *sv['xt'])
+        if now:
+            sv['xs'], sv['ys'] = sv['xt'], sv['yt']
+        self._sv_schedule(key)
+        w.call_later('sv-rest-' + key, self.PV_REST_MS, self._safe(lambda: self._sv_rest(key)))
+
+    def _sv_schedule(self, key):
+        sv = self._svs().get(key)
+        if sv is None:
+            return
+        wait = max(0.0, 1.0 / self.PV_FPS - (time.perf_counter() - sv['last']))
+        w.call_later('sv-frame-' + key, int(1000 * wait), self._safe(lambda: self._sv_frame(key)))
+
+    def _sv_frame(self, key):
+        sv = self._svs().get(key)
+        if sv is None:
+            return
+        now = time.perf_counter()
+        k = 1.0 - float(np.exp(-min(now - sv['t'], 0.1) / self.PV_TAU))
+        sv['t'] = sv['last'] = now
+        done = True
+        for a, b in (('xs', 'xt'), ('ys', 'yt')):
+            span = (sv[b][1] - sv[b][0]) or 1.0
+            nxt = tuple(p + (q - p) * k for p, q in zip(sv[a], sv[b]))
+            if max(abs(p - q) for p, q in zip(nxt, sv[b])) < 0.002 * span:
+                nxt = sv[b]
+            else:
+                done = False
+            sv[a] = nxt
+        fig, img = self._plot_of(key)
+        if img.on_screen():
+            self._mo_frame(key, img, fig, sv['xs'], sv['ys'], sv['mo'])
+        if not done:
+            w.call_later('sv-frame-' + key, int(1000 / self.PV_FPS), self._safe(lambda: self._sv_frame(key)))
+
+    def _sv_rest(self, key):
+        sv = self._svs().get(key)
+        if sv is None:
+            return
+        if sv['xs'] != sv['xt'] or sv['ys'] != sv['yt']:
+            w.call_later('sv-rest-' + key, 30, self._safe(lambda: self._sv_rest(key)))
+            return
+        self._sv_commit(key, sv['xt'], sv['yfix'], sv['yfix'] is None, sv['reset'])
+
+    def _sv_end(self, key):
+        sv = self._svs().pop(key, None)
+        if sv is not None:
+            for m in sv['mo'].values():
+                for a, was in m['was']:
+                    a.set_animated(was)
+                if m['fig'].dpi != self.dpi:
+                    m['fig'].set_dpi(self.dpi)
+            if sv['mo']:
+                self._plot_of(key)[1].overlay(None)
+
+    def _sv_commit(self, key, x, y, auto, reset):
+        """Make the range the spectrum's own and draw it in full."""
+        self._sv_end(key)
+        if key == 'S':
+            self.set_axes(x=x, y=None if auto else y, auto=auto)
+        else:
+            self._mss_x = None if reset else x                # reset: follow each spectrum's ions again
+            self._mss_y = None if auto else (tuple(y) if y is not None else self._mss_y)
+            self.draw_ms_spec()
+
     def reset_zoom(self):
-        """Back to the whole run with automatic y (key F), eased like a wheel zoom."""
+        """Every plot back to its whole range with automatic y (key F), eased like a wheel zoom."""
         self.__dict__.setdefault('_ylim', {}).clear()
         self._pv_move((float(self.ds.t[0]), float(self.ds.t[-1])))
+        for key in ('S', 'MS'):
+            if key in self._gstate and 'xl' in self._gstate[key]:
+                self._reset_g(key)
 
     def _reset_g(self, key):
-        if key == 'MS':
-            self._mss_x = self._mss_y = None; self.draw_ms_spec(); return
+        if key in ('S', 'MS'):
+            return self._sv_move(key, x=self._sv_full(key), auto=True, reset=True)
         self.__dict__.setdefault('_ylim', {}).clear()
         self._vlock = True; self.zoom.value = 0.0; self._vlock = False
         self.set_view(float(self.ds.t[0]), float(self.ds.t[-1]))
@@ -3074,13 +3178,14 @@ class PDAApp:
                 self._band_show(key)
                 return
             dx, dy = fx - d['fx'], fy - d['fy']
-            pan_y = (self._mss_y is not None) if key == 'MS' else (self.__dict__.get('_ylim', {}).get(key) is not None)
+            pan_y = self._sv_yfixed(key) if key in ('S', 'MS') else (self.__dict__.get('_ylim', {}).get(key) is not None)
             self._apply_g(key, now=True, x=(a - dx * (b - a), b - dx * (b - a)) if d['region'] in ('axes', 'x') else None,
                           y=(c - dy * (g - c), g - dy * (g - c)) if (pan_y and d['region'] in ('axes', 'y')) else None)
 
     # ---- range selection band (left drag)
     def _plot_of(self, key):
-        return {'C': (self.figC, self.img_chrom), 'MC': (getattr(self, 'figMC', None), getattr(self, 'img_msc', None)),
+        return {'C': (self.figC, self.img_chrom), 'S': (self.figS, self.img_spec),
+                'MC': (getattr(self, 'figMC', None), getattr(self, 'img_msc', None)),
                 'MS': (getattr(self, 'figMS', None), getattr(self, 'img_mss', None))}[key]
 
     def _band_items(self, key):
@@ -3094,7 +3199,7 @@ class PDAApp:
         f0, f1 = sorted((d['fx'], d['fb']))
         x0, x1, top, h = (left + f0 * axw) * sx, (left + f1 * axw) * sx, (H - bot - axh) * sy, axh * sy
         a, b = sorted((d['xp'], d['xb']))
-        text = f'm/z {a:.1f} – {b:.1f}' if key == 'MS' else f'{a:.2f} – {b:.2f} min'
+        text = {'MS': f'm/z {a:.1f} – {b:.1f}', 'S': f'{a:.0f} – {b:.0f} nm'}.get(key, f'{a:.2f} – {b:.2f} min')
         fs = STYLE['font_size'] * fig.dpi / 72
         return dict(rects=[(x0, top, x1 - x0, h, ACCENT, 0.16, ACCENT)],
                     texts=[((x0 + x1) / 2, top + 0.4 * fs, text, theme.T['fig_fg'], STYLE['font'], fs, 'center', 'top')])
@@ -3102,11 +3207,17 @@ class PDAApp:
     def _band_show(self, key):
         if self._pv is not None and key in self._pv['mo']:   # zooming: the next frame shows the band too
             return self._pv_schedule()
+        sv = self._svs().get(key)
+        if sv is not None and sv['mo']:
+            return self._sv_schedule(key)
         self._plot_of(key)[1].overlay(self._band_items(key))
 
     def _band_clear(self, key):
         if self._pv is not None and key in self._pv['mo']:
             return self._pv_schedule()
+        sv = self._svs().get(key)
+        if sv is not None and sv['mo']:
+            return self._sv_schedule(key)
         self._plot_of(key)[1].overlay(None)
 
     def add_manual(self):
@@ -3294,6 +3405,9 @@ class PDAApp:
         if self._compose:
             return
         f.canvas.draw(); self.img_spec.value = to_png(f)
+        self._g_note('S', geo=(G['left'], G['bot'], G['axw'], G['axh']), lim=(y0, y1), xl=(x0, x1))
+        self._axes = dict(getattr(self, '_axes', {}), S=(ax, None))
+        self._sp_auto = dict(series=[(g, v * sc)] + self._pin_series(scale, jc), up=up, down=down)
         if self.sp_ylim is None:
             self._sync_axes(auto_y=(y0, y1))                 # the Y sliders show the automatic limits
         self._export_preview()
@@ -3402,6 +3516,13 @@ class PDAApp:
         j = int(np.argmin(abs(tm - self.ms_t.value))); n = self.ms_avg.value
         return sel, tm, j, max(0, j - n), min(len(sel), j + n + 1)
 
+    def _pin_series(self, scale, jc):
+        out = []
+        for tp in self.pins:
+            if int(np.argmin(abs(self.ds.t - tp))) != jc:
+                _jp, _, _, _, gp, vp = self.processed_spectrum(tp); out.append((gp, vp * scale(gp, vp)))
+        return out
+
     @styled_as('mss')
     def draw_ms_spec(self):
         if not self.ms_ok: return
@@ -3423,7 +3544,8 @@ class PDAApp:
             if self._mss_y: y0, y1 = self._mss_y
             elif self._mss_x and vis_.any(): y1 = float(it[vis_].max()) * 1.15       # zoomed: fit the tallest visible ion
             ax.set_xlim(x0, x1); ax.set_ylim(y0, y1)
-            self._g_note('MS', lim=(x0, x1, y0, y1))
+            self._g_note('MS', lim=(y0, y1), xl=(x0, x1))
+            self._ms_auto = (mz, it)
             chosen = []
             for k in np.argsort(it)[::-1]:                   # strongest ions, at least 5 m/z apart
                 if len(chosen) >= 12: break
@@ -3441,6 +3563,8 @@ class PDAApp:
         if self._compose:
             return
         f.canvas.draw(); self.img_mss.value = to_png(f)
+        if len(mz):
+            self._axes = dict(getattr(self, '_axes', {}), MS=(ax, None))
         self._export_preview()
 
     # ----------------------------------------------------------------------- table

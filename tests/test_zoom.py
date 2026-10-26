@@ -32,7 +32,7 @@ def lcms(qapp, tmp_path):
 
 def _ev(v, key, typ, fx=0.5, fy=0.5, **kw):
     """A mouse event at fraction (fx, fy) of the plot area of `key`, as _ImageView sends it."""
-    fig = {'C': v.figC, 'MC': getattr(v, 'figMC', None), 'MS': getattr(v, 'figMS', None)}[key]
+    fig = v._plot_of(key)[0]
     left, bot, axw, axh = v._gstate[key]['geo']; W, H = fig.get_size_inches()
     bw = 1000.0; bh = bw * H / W
     v._on_mouse_g(key, dict(type=typ, relativeX=(left + fx * axw) / W * bw, relativeY=(1 - (bot + fy * axh) / H) * bh,
@@ -59,7 +59,7 @@ def _rest(v):
     """Let the frames finish, the view rest and the full drawing happen."""
     import qtwidgets as w
     for _ in range(600):
-        if v._pv is None:
+        if v._pv is None and not v._svs():
             break
         time.sleep(0.005)
         w.flush_later()
@@ -171,8 +171,9 @@ def test_right_drag_pans(lcms):
 def test_band_zoom_on_the_mass_spectrum(lcms):
     v = lcms
     _ev(v, 'MS', 'mousedown', fx=0.1, button='left'); _ev(v, 'MS', 'mousemove', fx=0.6)
-    x0, x1 = v._gstate['MS']['lim'][:2]
+    x0, x1 = v._gstate['MS']['xl']
     _ev(v, 'MS', 'mouseup', fx=0.6, button='left')
+    _rest(v)
     assert v._mss_x == pytest.approx((x0 + 0.1 * (x1 - x0), x0 + 0.6 * (x1 - x0)))
 
 
@@ -210,3 +211,72 @@ def test_key_f_resets_the_zoom(qapp, pda_csv):
     finally:
         core.app.close(); win.close()
         core.HOSTED = False; core.load_async = core.on_open = None
+
+
+# ---- the spectra work the same way
+def test_uv_spectrum_wheel_zoom_in_real_frames(lcms):
+    v = lcms
+    x0, x1 = v.sp_xlim
+    calls = {'spec': 0}; real = v.draw_spec
+    v.draw_spec = lambda: (calls.__setitem__('spec', calls['spec'] + 1), real())[1]
+    _wheel(v, key='S', notches=2.0, fx=0.25)
+    import qtwidgets as w
+    for _ in range(5):                                       # a few frames
+        time.sleep(0.02); w._later.get('sv-frame-S', [None, None])[1] and (w._later['sv-frame-S'][0].stop(), w._fire('sv-frame-S'))
+    assert calls['spec'] == 0 and v.img_spec.qw._ov            # frames with painted ticks, no full drawing yet
+    target = v._svs()['S']['xt']
+    _rest(v)
+    assert calls['spec'] == 1
+    assert v.sp_xlim == pytest.approx(target)
+    xp = x0 + 0.25 * (x1 - x0)
+    assert target[0] + 0.25 * (target[1] - target[0]) == pytest.approx(xp)   # the wavelength under the pointer stays
+    assert v.sp_x.value == pytest.approx(target)                            # the range slider follows
+
+
+def test_uv_spectrum_band_zoom_and_reset(lcms):
+    v = lcms
+    x0, x1 = v._gstate['S']['xl']
+    _ev(v, 'S', 'mousedown', fx=0.2, button='left'); _ev(v, 'S', 'mousemove', fx=0.5)
+    assert 'nm' in v.img_spec.qw._ov['texts'][0][2]
+    _ev(v, 'S', 'mouseup', fx=0.5, button='left'); _rest(v)
+    assert v.sp_xlim == pytest.approx((x0 + 0.2 * (x1 - x0), x0 + 0.5 * (x1 - x0)))
+    v.reset_zoom(); _rest(v)                                  # F: every plot back to its whole range
+    assert v.sp_xlim == pytest.approx(v._xfull()) and v.sp_ylim is None
+    assert v._mss_x is None
+
+
+def test_right_drag_pans_the_spectrum(lcms):
+    v = lcms
+    _wheel(v, key='S', notches=3.0); _rest(v)
+    a, b = v.sp_xlim
+    _ev(v, 'S', 'mousedown', fx=0.5, button='right'); _ev(v, 'S', 'mousemove', fx=0.4)
+    assert v._svs()['S']['xt'][0] == pytest.approx(a + 0.1 * (b - a))
+    _ev(v, 'S', 'mouseup', fx=0.4, button='right'); _rest(v)
+
+
+def test_wavelength_slider_left_of_the_chromatogram(lcms):
+    v = lcms
+    assert v.wl_v.qw is not None and v._ui_parts['pda'].children[0].children[0] is v.wl_v
+    v.wl_v.value = 300.0
+    assert v.wl_s.value == pytest.approx(300.0) and v.wl_vt.value == pytest.approx(300.0)
+    v.wl_s.value = 254.0
+    assert v.wl_v.value == pytest.approx(254.0)
+
+
+def test_time_axes_still_line_up_with_the_wavelength_column(qapp, lcms):
+    v = lcms
+    qapp.processEvents()
+    gx = lambda img: img.qw.mapTo(v._root.qw, img.qw.rect().topLeft()).x()
+    assert gx(v.img_chrom) == gx(v.img_msc) and v.img_chrom.qw.width() == v.img_msc.qw.width()
+
+
+def test_mass_spectrum_is_black_by_default(qapp):
+    import viewer_core as core
+    import theme
+    assert core.STYLE_DEFAULT['ms_color'] == '#000000'
+    theme.set('light'); assert core.panel_style('mss')['color'].lower() in ('#000000', 'black')
+    theme.set('dark')
+    try:
+        assert core.panel_style('mss')['color'].lower() != '#000000'      # light stems on the dark theme
+    finally:
+        theme.set('light')

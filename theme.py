@@ -297,6 +297,13 @@ QSlider::handle:horizontal {{ background: {a}; width: 12px; height: 12px; margin
               border: 2px solid {card}; }}
 QSlider::handle:horizontal:hover {{ background: {a_hover}; }}
 QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {disabled}; }}
+QSlider:vertical {{ min-width: 20px; }}
+QSlider::groove:vertical {{ width: 4px; background: {groove}; border-radius: 2px; }}
+QSlider::add-page:vertical {{ background: {a}; border-radius: 2px; }}
+QSlider::handle:vertical {{ background: {a}; width: 12px; height: 12px; margin: 0 -6px; border-radius: 8px;
+              border: 2px solid {card}; }}
+QSlider::handle:vertical:hover {{ background: {a_hover}; }}
+QSlider::add-page:vertical:disabled, QSlider::handle:vertical:disabled {{ background: {disabled}; }}
 QSplitter::handle {{ background: {window}; }}
 QSplitter::handle:hover {{ background: {a}; }}
 QSplitter::handle:horizontal {{ width: 5px; }}

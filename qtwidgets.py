@@ -419,14 +419,18 @@ class Widget:
 
 class _Described(Widget):
     """Widgets with a `description` label on their left (sliders, text fields, dropdowns)."""
-    def _compose(self, field, description):
+    def _compose(self, field, description, vertical=False):
         host = QtWidgets.QWidget()
-        h = QtWidgets.QHBoxLayout(host)
-        h.setContentsMargins(0, 0, 0, 0); h.setSpacing(6)
+        h = QtWidgets.QVBoxLayout(host) if vertical else QtWidgets.QHBoxLayout(host)
+        h.setContentsMargins(0, 0, 0, 0); h.setSpacing(4 if vertical else 6)
+        self._vertical = vertical
         self._lab = QtWidgets.QLabel()
-        self._lab.setMinimumWidth(_px(self.style.description_width) or 80)
-        h.addWidget(self._lab)
-        h.addWidget(field, 1)
+        if vertical:
+            self._lab.setAlignment(_AL.AlignHCenter)
+        else:
+            self._lab.setMinimumWidth(_px(self.style.description_width) or 80)
+        h.addWidget(self._lab, 0, _AL.AlignHCenter if vertical else _AL(0))
+        h.addWidget(field, 1, _AL.AlignHCenter if vertical else _AL(0))
         self._description = ''
         self.description = description
         return host
@@ -444,6 +448,8 @@ class _Described(Widget):
 
     def _fit_label(self):
         """The label keeps its layout width, but never less than its text needs (a clipped label reads badly)."""
+        if getattr(self, '_vertical', False):                # label above the field: no column width
+            return
         need = self._lab.fontMetrics().horizontalAdvance(self._description) + 6 if self._description else 0
         self._lab.setMinimumWidth(max(_px(self.style.description_width) or 80, need))
 
@@ -503,7 +509,7 @@ class Box(Widget):
                 c.qw.hide()
             else:
                 c.qw.show()
-        if self._vertical:
+        if self._vertical and not any(c.layout.flex for c in self._children):    # a flex child takes the height
             self._lay.addStretch(1)
         if not self._vertical and not self._flow and any(_pct(c.layout.width) for c in self._children):
             self._lay.setSpacing(0)
@@ -529,7 +535,7 @@ class Box(Widget):
             align = {'center': _AL.AlignVCenter, 'flex-start': _AL.AlignTop, 'start': _AL.AlignTop}.get(ai, Qt.AlignmentFlag(0))
         pct = _pct(c.layout.width)
         stretch = int(pct * 10) if (pct and not self._vertical) else 0
-        if c.layout.flex and not self._vertical and not stretch:
+        if c.layout.flex and not stretch:
             stretch = 1
         return stretch, align
 
@@ -941,8 +947,8 @@ class BoundedIntText(_NumText):
 
 
 class _Slider(QtWidgets.QSlider):
-    def __init__(self):
-        super().__init__(Qt.Orientation.Horizontal)
+    def __init__(self, orientation=Qt.Orientation.Horizontal):
+        super().__init__(orientation)
         self.setFocusPolicy(Qt.FocusPolicy.ClickFocus)
 
     def wheelEvent(self, e):
@@ -960,9 +966,15 @@ class _Slider(QtWidgets.QSlider):
             if not handle.contains(e.position().toPoint()):
                 groove = st.subControlRect(QtWidgets.QStyle.ComplexControl.CC_Slider, opt,
                                            QtWidgets.QStyle.SubControl.SC_SliderGroove, self)
-                span = max(groove.width() - handle.width(), 1)
-                pos = int(e.position().x()) - groove.x() - handle.width() // 2
-                self.setValue(QtWidgets.QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), pos, span))
+                if self.orientation() == Qt.Orientation.Horizontal:
+                    span = max(groove.width() - handle.width(), 1)
+                    pos = int(e.position().x()) - groove.x() - handle.width() // 2
+                    up = False
+                else:                                      # vertical: the minimum is at the bottom
+                    span = max(groove.height() - handle.height(), 1)
+                    pos = int(e.position().y()) - groove.y() - handle.height() // 2
+                    up = True
+                self.setValue(QtWidgets.QStyle.sliderValueFromPosition(self.minimum(), self.maximum(), pos, span, up))
         super().mousePressEvent(e)
 
 
@@ -982,18 +994,22 @@ class FloatSlider(_Described):
     _default_fmt = '.2f'
 
     def __init__(self, value=0.0, min=0.0, max=100.0, step=0.1, description='', continuous_update=True,
-                 readout=True, readout_format=None, layout=None, **kw):
+                 readout=True, readout_format=None, orientation='horizontal', layout=None, **kw):
         super().__init__(layout, **kw)
         self._min, self._max, self._step = float(min), float(max), float(step)
         self._cont = continuous_update
         self._fmt = readout_format or self._default_fmt
         self._busy = False
         self._value = self._coerce(value)
-        self._sl = _Slider()
+        vertical = orientation == 'vertical'               # label above, readout below, maximum at the top
+        self._sl = _Slider(Qt.Orientation.Vertical if vertical else Qt.Orientation.Horizontal)
         self._ro = QtWidgets.QLabel()
-        self._ro.setMinimumWidth(52)
+        self._ro.setMinimumWidth(0 if vertical else 52)
+        if vertical:
+            self._ro.setAlignment(_AL.AlignHCenter)
+            self._sl.setSizePolicy(_POL.Preferred, _POL.Expanding)
         self._ro.setVisible(bool(readout))
-        host = self._compose(self._sl, description)
+        host = self._compose(self._sl, description, vertical=vertical)
         host.layout().addWidget(self._ro)
         self._reconfig()
         self._sl.valueChanged.connect(self._on_slider)
@@ -1439,6 +1455,7 @@ class _ImageView(QtWidgets.QWidget):
         super().__init__()
         self._pm = None
         self._ov = None                                    # things painted over the picture (set_overlay)
+        self.resized = None                                # callable(width, height shown) after a size change
         self._fonts = {}
         self.handler = None                                # callable(dict) or None
         self._pend = None
@@ -1462,6 +1479,11 @@ class _ImageView(QtWidgets.QWidget):
         if had is None or had.size() != pm.size():
             self.updateGeometry()
         self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.resized is not None:
+            self.resized(self.width(), self.heightForWidth(self.width()))
 
     def hasHeightForWidth(self): return True
 
@@ -1624,6 +1646,10 @@ class Image(Widget):
         self._value = data
         if self.qw is not None:
             self.qw.set_frame(data, ov)
+
+    def on_resize(self, fn):
+        """Call fn(width, height of the picture shown) whenever the image changes size."""
+        self.qw.resized = fn
 
     def on_screen(self):
         """Is any of the image visible now (not scrolled away, not hidden)?"""
