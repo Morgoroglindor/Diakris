@@ -50,6 +50,12 @@ Window: size / position are remembered per program; File > Open recent (last 8 f
   (HKCU\Software\LCViewer); LCV_SETTINGS_FILE=file.ini moves them to a file (the tests do this).
 The saved style (pda_style.json) lives in %APPDATA%\LCViewer, so installing under Program Files works.
 
+PDA + MS together (viewer, LC-MS files)
+  On screen the MS chromatograms and mass spectrum sit right under the chromatogram and UV-vis spectrum, with the two time
+  axes lined up (tab MS > "MS plots right under the PDA plots"; untick for the old layout with its own section).
+  Save figures > "PDA + MS (one figure)" writes the four plots as one figure (PNG / TIFF / JPG, or vector PDF / SVG): the
+  same drawing code as on screen (PDAApp.combined_figure), the cursor marking the time of both spectra.
+
 MS baseline and mouse zoom (viewer)
   Tab MS: MS baseline = none / asls / asls by segments (default). By segments the baseline is fitted separately between
   break points, so it follows steps like the TIC jump when the %B is high; breaks are detected automatically

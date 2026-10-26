@@ -479,16 +479,21 @@ def styled(fn):
     return run
 
 
+def fig_inches(fig):
+    """(width, height) in inches of a Figure, or of a SubFigure (a panel of the combined PDA + MS figure)."""
+    return fig.bbox.width / fig.dpi, fig.bbox.height / fig.dpi
+
+
 def place(fig, left, bottom, width, height):
     """Axes at a fixed position in inches, so panels keep their geometry between redraws."""
-    W, H = fig.get_size_inches()
+    W, H = fig_inches(fig)
     return fig.add_axes([left / W, bottom / H, width / W, height / H])
 
 
 def panel_label(fig, text, left=None, size=None):
     if not STYLE['titles']:
         return
-    W, H = fig.get_size_inches()
+    W, H = fig_inches(fig)
     fig.text((M_LEFT if left is None else left) / W, 1 - 0.13 / H, text, ha='left', va='top',
              fontsize=STYLE['title_size'] if size is None else size)
 
@@ -620,7 +625,8 @@ class PDAApp:
                 'labels', 'auto_on', 'prom_auto', 'k', 'prom', 'minw', 'smooth', 'base', 'win', 'sp_bw', 'sp_avg',
                 'sp_norm', 'sp_mask', 'ev', 'tic_on', 'eic_txt', 'eic_tol', 'ms_norm', 'ms_avg', 'ms_link', 'ms_delay',
                 'fb_keep', 'fb_sort', 'sv_fmt', 'sv_dpi', 'sv_transp', 'sv_cursor', 'sv_dir',
-                'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt')
+                'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt',
+                'ms_under')
 
     def __init__(self, ds, dpi=100, shell=None, settings=None):
         """Viewer for the Dataset `ds`. `shell` is the output container shared by successive files; `settings`
@@ -721,6 +727,8 @@ class PDAApp:
             self.ms_link = w.Checkbox(True, description='Follow PDA cursor', indent=False, layout=px(150))
             self.ms_delay = w.BoundedFloatText(value=0.0, min=-5, max=5, step=0.01, layout=px(200), **D('MS delay (min)', 105))
             self.ms_avg = w.BoundedIntText(value=0, min=0, max=10, layout=px(200), **D('Average ± scans', 105))
+            self.ms_under = w.Checkbox(True, description='MS plots right under the PDA plots (one picture)', indent=False,
+                                       layout=px(380))
         # ---- time navigation (under the plots)
         self.tsel = w.FloatSlider(value=t0, min=t0, max=t1, step=dt, continuous_update=True, readout_format='.3f',
                                   layout=grow(), style={'handle_color': ACCENT})
@@ -781,7 +789,7 @@ class PDAApp:
         # ---- save figures
         sv_opts = [('Chromatogram', 'chrom'), ('UV-Vis spectrum', 'spec')]
         if self.ms_ok:
-            sv_opts += [('Mass spectrum', 'mss'), ('MS chromatograms', 'msc')]
+            sv_opts += [('Mass spectrum', 'mss'), ('MS chromatograms', 'msc'), ('PDA + MS (one figure)', 'combo')]
         sv_opts.append(('Time × wavelength map', 'heat'))
         self.sv_what = w.SelectMultiple(options=sv_opts, value=('chrom', 'spec') + (('mss',) if self.ms_ok else ()),
                                         rows=len(sv_opts), layout=px(220))
@@ -936,7 +944,9 @@ class PDAApp:
         if self.ms_ok:
             pages.append(page(row(self.ev, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol),
                               row(self.ms_blm, self.ms_p), self.ms_lam, self.ms_breaks, row(self.ms_showbl), self.ms_blinfo,
-                              note('The MS cursor, scan averaging and the PDA-to-MS delay are in the bar under the MS plots.')))
+                              row(self.ms_under),
+                              note('The MS cursor, scan averaging and the PDA-to-MS delay are in the bar under the MS plots. '
+                                   'To save the four plots as one figure, tick <i>PDA + MS (one figure)</i> in Save figures.')))
             names.append('MS')
         pages.append(self._grad_page(page, row, note)); names.append('Gradient (%B)')
         pages.append(self._ref_page(page, row, note)); names.append('Reference spectra')
@@ -1489,9 +1499,10 @@ class PDAApp:
                           layout=w.Layout(padding='0 4px'))
         speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
         table = w.VBox([self.table_box]); table.add_class('pda-scroll')
-        parts = [head, self.fb_panel, self.log,
-                 w.HBox([self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
-                 nav, self.tabs, sec('Peaks'), self.status, table]
+        P = self._ui_parts = dict(
+            top=[head, self.fb_panel, self.log],
+            pda=w.HBox([self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
+            nav=nav, rest=[self.tabs, sec('Peaks'), self.status, table], heat=[sec('Time × wavelength map'), self.img_heat])
         if self.ms_ok:
             msl = w.VBox([w.HBox([lab('Time (min)'), self.ms_b10, self.ms_b1, self.ms_t, self.ms_f1, self.ms_f10],
                                  layout=w.Layout(align_items='center'))], layout=w.Layout(width=f'{COL_L - 0.6:.2f}%'))
@@ -1499,16 +1510,31 @@ class PDAApp:
                           self.ms_avg], layout=w.Layout(width=f'{COL_R - 0.6:.2f}%'))
             msnav = w.HBox([msl, msr], layout=w.Layout(justify_content='space-between'))
             msnav.add_class('pda-nav'); self._cols.append((msl, msr))
-            parts += [sec('Mass spectrometry'),
-                      w.HBox([self.img_msc, self.img_mss], layout=w.Layout(width='100%', align_items='flex-start')), msnav]
-        parts += [sec('Time × wavelength map'), self.img_heat]
+            P.update(ms_sec=sec('Mass spectrometry'), msnav=msnav,
+                     ms=w.HBox([self.img_msc, self.img_mss], layout=w.Layout(width='100%', align_items='flex-start')))
         if getattr(self.ds.source, 'note', '') or getattr(self.ds.source, 'format', ''):
-            parts.insert(1, w.HTML("<div class='pda-note'>" + html.escape(getattr(self.ds.source, 'format', '')) + (': ' if getattr(self.ds.source, 'note', '') else '')
-                                   + html.escape(getattr(self.ds.source, 'note', '')) + '</div>'))
-        app = w.VBox(parts, layout=w.Layout(width='100%'))
+            P['top'].insert(1, w.HTML("<div class='pda-note'>" + html.escape(getattr(self.ds.source, 'format', '')) + (': ' if getattr(self.ds.source, 'note', '') else '')
+                                      + html.escape(getattr(self.ds.source, 'note', '')) + '</div>'))
+        app = w.VBox(self._arrangement(), layout=w.Layout(width='100%'))
         app.add_class('pda-app')
         self._root = app; self._apply_layout()
         return app
+
+    def _arrangement(self):
+        """Top-to-bottom order of the page. With 'MS plots right under the PDA plots' the four plots form one picture
+        (chromatogram + UV-vis over MS chromatograms + mass spectrum) and both cursor bars follow; otherwise the MS
+        plots have their own section below the peak table."""
+        P = self._ui_parts
+        under = self.ms_ok and self.ms_under.value
+        order = P['top'] + [P['pda']] + ([P['ms'], P['nav'], P['msnav']] if under else [P['nav']]) + P['rest']
+        if self.ms_ok and not under:
+            order += [P['ms_sec'], P['ms'], P['msnav']]
+        return order + P['heat']
+
+    def _rearrange(self, ch=None):
+        if self._root is not None:
+            self._root.children = self._arrangement()
+            self.redraw()                                    # the time axes line up only when the plots are together
 
     # ------------------------------------------------------------------- events
     def _safe(self, fn):
@@ -1537,6 +1563,7 @@ class PDAApp:
             for c in (self.ms_blm, self.ms_lam, self.ms_p, self.ms_breaks):
                 c.observe(S(lambda ch: self.refresh_ms()), 'value')
             self.ms_showbl.observe(S(lambda ch: self.draw_ms_chrom()), 'value')
+            self.ms_under.observe(S(self._rearrange), 'value')
             self.ms_t.observe(S(self._on_ms_t), 'value')
             for c in (self.ms_link, self.ms_delay):
                 c.observe(S(lambda ch: self.resync_ms()), 'value')
@@ -2324,6 +2351,46 @@ class PDAApp:
         self.redraw(); self.draw_spec(); self.draw_ms_spec()
         self.update_save_info(); self.update_style_info()
 
+    # ------------------------------------------------------ combined PDA + MS figure
+    _compose = None                                          # {'C', 'S', 'MC', 'MS': SubFigure} while one is drawn
+
+    def _target(self, key, fig):
+        """Where a draw_* method draws: its own figure, or its panel of the combined figure being built."""
+        return self._compose[key] if self._compose else fig
+
+    def _time_axw(self, ms):
+        """Width (in) of a chromatogram's axes, less the room of a %B axis. In the combined figure, and on screen when
+        the MS plots sit under the PDA plots, both chromatograms take the narrower width so their time axes line up."""
+        if self._compose or (self.ms_ok and self.ms_under.value):
+            return max(AXW_C - max(grad_margin(self.ds.grad, False), grad_margin(self.ds.grad, True)), 1.0)
+        return max(AXW_C - grad_margin(self.ds.grad, ms), 1.0)
+
+    def combined_size(self):
+        """(width, height) in inches of the combined figure: the PDA row over the MS row."""
+        return CHROM_W + max(panel_geom('spec')['W'], panel_geom('mss')['W']), FIG_H + MS_H
+
+    def combined_figure(self):
+        """One figure with the chromatogram and UV-vis spectrum over the MS chromatograms and mass spectrum (LC-MS
+        files): drawn by the same code as the four plots on screen, so it looks the same and stays vector in PDF / SVG.
+        The cursor marks the time of both spectra. Nothing on screen changes."""
+        if not self.ms_ok:
+            raise ValueError('This file has no MS data.')
+        W, H = self.combined_size(); rw = W - CHROM_W
+        fig = Figure(figsize=(W, H), facecolor=theme.T['fig_bg'], dpi=self.dpi); FigureCanvasAgg(fig)
+        grid = fig.add_gridspec(2, 2, width_ratios=[CHROM_W, rw], height_ratios=[FIG_H, MS_H],
+                                left=0, right=1, bottom=0, top=1, wspace=0, hspace=0)
+        subs = {k: fig.add_subfigure(grid[i, j], facecolor='none')
+                for k, (i, j) in (('C', (0, 0)), ('S', (0, 1)), ('MC', (1, 0)), ('MS', (1, 1)))}
+        saved = dict(self.__dict__); gstate = copy.deepcopy(self.__dict__.get('_gstate'))
+        self._compose, self._fast = subs, False
+        try:
+            self.draw_main(); self.draw_spec(); self.draw_ms_chrom(); self.draw_ms_spec()
+        finally:                                             # drawing notes geometry / cursors for the screen: put them back
+            self.__dict__.clear(); self.__dict__.update(saved)
+            if gstate is not None:
+                self._gstate = gstate
+        return fig
+
     # --------------------------------------------------------------- save figures
     def _fig_for(self, k):
         j = int(np.argmin(abs(self.ds.t - self.tsel.value)))
@@ -2336,6 +2403,8 @@ class PDAApp:
             return dict(fig=self.figH, label='Time × wavelength map', tag='map', cursor=self.cur_h)
         if k == 'msc':
             return dict(fig=self.figMC, label='MS chromatograms', tag=f'MS_chromatograms_event{self.ev.value + 1}', cursor=self.cur_ms)
+        if k == 'combo':
+            return dict(fig=self.combined_figure(), label='PDA + MS', tag=f'PDA+MS_{self.ds.t[j]:.2f}min', cursor=None)
         _, tm, jm, _, _ = self.ms_scan()
         return dict(fig=self.figMS, label='Mass spectrum', tag=f'MS_spectrum_{tm[jm]:.2f}min', cursor=None)
 
@@ -2343,9 +2412,13 @@ class PDAApp:
         dpi, fmt = int(self.sv_dpi.value), self.sv_fmt.value
         lines = []
         for k in self.sv_what.value:
-            fig = {'chrom': self.figC, 'spec': self.figS, 'heat': self.figH,
-                   'msc': getattr(self, 'figMC', None), 'mss': getattr(self, 'figMS', None)}[k]
-            lab = {v: n for n, v in self.sv_what.options}[k]; W, H = fig.get_size_inches()
+            lab = {v: n for n, v in self.sv_what.options}[k]
+            if k == 'combo':
+                W, H = self.combined_size()
+            else:
+                fig = {'chrom': self.figC, 'spec': self.figS, 'heat': self.figH,
+                       'msc': getattr(self, 'figMC', None), 'mss': getattr(self, 'figMS', None)}[k]
+                W, H = fig.get_size_inches()
             lines.append(f'{lab}: {W:.1f} × {H:.1f} in ({W * 2.54:.1f} × {H * 2.54:.1f} cm)'
                          + (f' &rarr; {round(W * dpi)} × {round(H * dpi)} px' if fmt in ('png', 'jpg', 'tiff') else ' (vector)'))
         self.sv_info.value = "<div class='pda-note'>" + '<br>'.join(lines) + '</div>'
@@ -2703,7 +2776,7 @@ class PDAApp:
 
     @styled
     def draw_main(self):
-        f = self.figC; f.clear(); axw = max(AXW_C - grad_margin(self.ds.grad, False), 1.0)
+        f = self._target('C', self.figC); f.clear(); axw = self._time_axw(False)
         ax = place(f, M_LEFT, M_BOT, axw, AX_H)
         self._g_note('C', geo=(M_LEFT, M_BOT, axw, AX_H))
         ax.set_autoscale_on(False)
@@ -2758,6 +2831,11 @@ class PDAApp:
             legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.res), 3),
                    borderaxespad=0.15, handlelength=1.6, columnspacing=1.2)
         panel_label(f, self.ds.source.name)
+        if self._compose:                                    # combined figure: a plain (drawn) cursor and %B guide
+            ax.axvline(self.tsel.value, color=ACCENT, lw=1.3)
+            for a in self._gcur_update(self.tsel.value):
+                a.set_animated(False)
+            return
         self.cur_c = ax.axvline(self.tsel.value, color=ACCENT, lw=1.3, animated=True)
         f.canvas.draw(); self.bg['C'] = f.canvas.copy_from_bbox(f.bbox)
         self.blit('C', f, [self.cur_c], self.img_chrom)
@@ -2778,12 +2856,14 @@ class PDAApp:
 
     @staticmethod
     def _fit(fig, G):
+        if not hasattr(fig, 'set_size_inches'):               # a panel of the combined figure: sized by its grid
+            return
         if tuple(fig.get_size_inches()) != (G['W'], G['H']):
             fig.set_size_inches(G['W'], G['H'])
 
     @styled_as('spec')
     def draw_spec(self):
-        f = self.figS; G = panel_geom('spec'); P = panel_style('spec'); self._fit(f, G); f.clear()
+        f = self._target('S', self.figS); G = panel_geom('spec'); P = panel_style('spec'); self._fit(f, G); f.clear()
         ax = place(f, G['left'], G['bot'], G['axw'], G['axh'])
         ax.set_autoscale_on(False)
         norm = self.sp_norm.value; LW = STYLE['line_scale']
@@ -2843,6 +2923,8 @@ class PDAApp:
         if n > 1:
             title += f' (mean of {n})'
         panel_label(f, title, G['left'], P['title_size'])
+        if self._compose:
+            return
         f.canvas.draw(); self.img_spec.value = to_png(f)
         if self.sp_ylim is None:
             self._sync_axes(auto_y=(y0, y1))                 # the Y sliders show the automatic limits
@@ -2899,7 +2981,7 @@ class PDAApp:
     @styled
     def draw_ms_chrom(self):
         if not self.ms_ok: return
-        f = self.figMC; f.clear(); bot = M_BOT - 0.07; axh = MS_H - bot - M_TOP; axw = max(AXW_C - grad_margin(self.ds.grad, True), 1.0)
+        f = self._target('MC', self.figMC); f.clear(); bot = M_BOT - 0.07; axh = MS_H - bot - M_TOP; axw = self._time_axw(True)
         ax = place(f, M_LEFT, bot, axw, axh)
         self._g_note('MC', geo=(M_LEFT, bot, axw, axh))
         ax.set_autoscale_on(False)
@@ -2936,6 +3018,9 @@ class PDAApp:
         draw_gradient(ax, v0, v1, self.ds.grad, True)
         ax.set_xlabel('Time (min)'); ax.set_ylabel('Normalized intensity' if norm else 'Intensity' + unit)
         panel_label(f, f'MS chromatograms, event {self.ev.value + 1}')
+        if self._compose:
+            ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3)
+            return
         self.cur_ms = ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3, animated=True)
         f.canvas.draw(); self.bg['MC'] = f.canvas.copy_from_bbox(f.bbox)
         self.blit('MC', f, [self.cur_ms], self.img_msc, self.ms_t.value)
@@ -2949,7 +3034,7 @@ class PDAApp:
     @styled_as('mss')
     def draw_ms_spec(self):
         if not self.ms_ok: return
-        f = self.figMS; G = panel_geom('mss'); P = panel_style('mss'); self._fit(f, G); f.clear()
+        f = self._target('MS', self.figMS); G = panel_geom('mss'); P = panel_style('mss'); self._fit(f, G); f.clear()
         axh = G['axh']; ax = place(f, G['left'], G['bot'], G['axw'], axh)
         self._g_note('MS', geo=(G['left'], G['bot'], G['axw'], axh))
         ax.set_autoscale_on(False)
@@ -2982,6 +3067,8 @@ class PDAApp:
         ax.set_xlabel('m/z'); ax.set_ylabel('Intensity' + unit)
         panel_label(f, f'{tm[j]:.2f} min, scan {j + 1}' + (f' (mean of {hi - lo})' if hi - lo > 1 else ''),
                     G['left'], P['title_size'])
+        if self._compose:
+            return
         f.canvas.draw(); self.img_mss.value = to_png(f)
         self._export_preview()
 

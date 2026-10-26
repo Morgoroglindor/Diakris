@@ -32,8 +32,8 @@ def test_switch_at_run_time_recolours_viewer_widgets(qapp, pda_csv, light_after)
     v = core.start(pda_csv); v.ui()
     theme.listeners.append(core.refresh_theme)
     try:
-        nav = next(b for b in w._themed if 'pda-nav' in getattr(b, '_classes', ()))
-        scroll = next(b for b in w._themed if 'pda-scroll' in getattr(b, '_classes', ()))
+        nav, scroll = v._ui_parts['nav'], v._ui_parts['rest'][-1]                   # this viewer's (not an old one's)
+        assert 'pda-nav' in nav._classes and 'pda-scroll' in scroll._classes
         assert theme.LIGHT['alt'] in nav._inner.styleSheet()
         theme.apply(qapp, 'dark')
         assert theme.DARK['alt'] in nav._inner.styleSheet()
