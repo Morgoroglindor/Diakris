@@ -1,0 +1,88 @@
+LC viewer - desktop version of LC_reader_version_2.ipynb
+
+Run from source:   pip install -r requirements.txt  ;  python lc_viewer.py [file.lcd]
+Windows installer: double-click BUILD_INSTALLER.bat (see README_INSTALL.txt); it creates installer_output\LCViewer_Setup.exe
+Tests:             pip install -r requirements-dev.txt  ;  python -m pytest
+                   (tests\test_real_files.py also runs on real data files when LCV_SAMPLES names a folder holding them,
+                   e.g. NeoBn_2.lcd; without it those tests are skipped)
+
+Files
+  lc_viewer.py     window + entry point (reads files on a worker thread)
+  viewer_core.py   the viewer (analysis, plots, export); started from the notebook, now edited directly.
+                   Each viewer holds its open file in a Dataset (viewer.ds: source, t, wl, A, grad)
+  qtwidgets.py     PyQt6 stand-ins for the ipywidgets classes the viewer uses
+  lcd_reader.py, pda_tools.py   .lcd reader, chromatogram extraction + integration
+  applog.py        log file + crash dialog;  version.py  the version number (About box and installer)
+  requirements.txt pinned versions of what the programs need; requirements-dev.txt adds PyInstaller + pytest
+
+Log file: %APPDATA%\LCViewer\lcviewer.log (errors with their tracebacks; an unexpected error also shows a dialog).
+Version: change __version__ in version.py; BUILD_INSTALLER.bat writes it into the installer.
+Open files with Ctrl+O, the buttons at the top right, or by dragging an .lcd onto the window.
+pda_style.json (Display tab > Save style) is read from the folder of the program.
+
+Method advisor (method_advisor.py, advisor_core.py)
+  python method_advisor.py [chromatogram.csv | file.lcd]   (installed: Start menu > Method advisor = LCViewer.exe --advisor)
+  Also reachable from the viewer: Tools > Send chromatogram to method advisor.
+  Enter flow + gradient of each run, the column and system data, and the targets; press
+    Advise   (rules of thumb on the run) or Optimise (retention model + search).
+  Two or more runs with different gradient times (2-3x) let the model fit S per compound;
+  with one run S is estimated from the molar mass. Predictions are approximate: confirm by experiment.
+
+%B gradient overlay (viewer, tab "Gradient (%B)")
+  The pump's %B programme is read from the method stored in the .lcd file (lcd_reader.LCDFile.method_gradient)
+  and drawn over the chromatogram on its own right-hand axis; or type the points ("0:10, 40:50, 41:95").
+  On/off, also on the MS chromatograms, colour, width, line style, opacity, fill, behind/in front of the traces,
+  point markers, axis on/off, axis label, axis range, delay, %B column in the chromatogram CSV.
+  %B at the time cursor: a guide line + dot + label from the cursor to the %B axis (like "39.2%"), and the value in
+  the control bar next to the buttons; both can be turned off or restyled (colour, width, style, decimals).
+  Settings are part of the style (Save style keeps them); saved figures include the overlay.
+
+Code from a newer notebook: viewer_core.py is edited directly now, so it is no longer regenerated. The old importer is kept:
+  python tools\notebook_import\make_core.py LC_reader_version_N.ipynb new_core.py
+  builds the notebook version with the Qt / %B / MS / formats / speed / reference patches into new_core.py; merge the parts
+  you want by hand. It stops (writes nothing) when a patch no longer matches the notebook, and will not overwrite an existing
+  file without --force. The generated file uses the old module-level data globals, not Dataset.
+
+Dark mode: View > Theme (light / dark / follow system) in both programs; theme.py holds the colours.
+The saved style (pda_style.json) lives in %APPDATA%\LCViewer, so installing under Program Files works.
+
+MS baseline and mouse zoom (viewer)
+  Tab MS: MS baseline = none / asls / asls by segments (default). By segments the baseline is fitted separately between
+  break points, so it follows steps like the TIC jump when the %B is high; breaks are detected automatically
+  (pda_tools.find_steps) or typed (tab MS > Break points). Smoothness and asymmetry as in the PDA Baseline tab.
+  "Show raw trace and fitted baseline" shows what was subtracted; the CSV export adds raw/baseline columns when
+  "Add raw trace + fitted baseline columns" is ticked. Peak detection and integration use the corrected trace.
+  Mouse (Spectrum tab > Mouse on the plots): chromatograms and mass spectrum: wheel = zoom time / m/z, ctrl+wheel or wheel on the
+  axis numbers = zoom Y, drag = pan, click on a chromatogram = move the cursor, double-click = reset.
+
+Supported data (datasources.py; the viewer and the method advisor open them all)
+  Format                         Status
+  Shimadzu .lcd                  own reader (PDA, LC-MS 2020, method %B programme) - tested on NeoBn_2.lcd
+  Agilent .D folders, .dx        via the 'rainbow' library: DAD .UV (3D), .CH channels, MSD .MS; pump timetable from acq.txt
+                                 when present - tested on rainbow's sample folders
+  Waters .raw folders            via 'rainbow': PDA (FUNC UV), MS functions, analog channels; gradient from _INLET.INF
+                                 (PDA values assumed to be micro-AU and converted to mAU) - tested on rainbow's samples
+  ANDI / netCDF .cdf             own reader (scipy): ANDI-MS and ANDI-Chromatography - tested on real GC-MS .cdf files
+  mzML                           own reader: MS scans by level/polarity, PDA spectra, UV/TIC chromatograms - tested on public
+                                 sample files plus a synthetic file with PDA spectra
+  CSV / TXT / TSV                time + signal column(s), or a time x wavelength matrix (wavelengths in the header row)
+  Thermo .raw, Bruker .d         vendor formats: converted automatically through ProteoWizard msconvert or ThermoRawFileParser
+                                 when installed (msconvert on PATH, or ThermoRawFileParser.exe next to the program); Bruker
+                                 timsTOF falls back to the TIC from analysis.tdf. NOT TESTED (no sample files here).
+  Files without PDA spectra (single-channel, FID/ELSD, MS-only) open with the TIC / trace in the chromatogram panel and a
+  placeholder wavelength axis; a note under the title says so. Needs at least 8 time points.
+
+Speed (viewer)
+  Peak fills / baselines are drawn as one collection per channel; the cursor line is blitted at once and the spectra follow
+  15 ms later (coalesced while you drag); while zooming / panning with the mouse or the view slider only the traces are redrawn
+  (no minor ticks, labels, peak fills, map), and the full-quality picture returns 0.2 s after you stop.
+  Typical (NeoBn_2, headless): cursor move 160 -> ~8 ms + spectra, full redraw 410 -> ~260 ms, drag step ~140 ms.
+  The %B guide line / dot / label use the colour of the gradient curve (Gradient tab > "Same colour as the gradient curve").
+
+Reference spectra (viewer, tab "Reference spectra")
+  Load a reference from a CSV/TXT (wavelength, absorbance), keep the cursor spectrum as a reference, or take the spectrum at a
+  retention time of another data file / .D or .raw folder. References are drawn over the UV-vis spectrum (colour, line style and
+  width per reference; on/off), scaled to the cursor spectrum (or normalised when Normalize is on); the legend shows the cosine
+  similarity over a wavelength range you choose (1.000 = same shape). "Find best match" compares every integrated peak with the
+  selected reference and jumps to the best one (press again for the next). References are part of the style (Save style keeps
+  them, up to 12) and stay when another file is opened.

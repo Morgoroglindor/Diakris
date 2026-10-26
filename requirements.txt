@@ -1,0 +1,10 @@
+# What the programs need to run (exact versions, so every installer build uses the same libraries).
+# Update deliberately: change a version here, run the tests (pytest), then build.
+PyQt6==6.11.0
+numpy==2.5.4
+pandas==3.1.0
+scipy==1.18.1
+matplotlib==3.11.2
+olefile==0.47
+pillow==13.0.0
+rainbow-api==1.5.5
