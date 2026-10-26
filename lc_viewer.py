@@ -33,7 +33,7 @@ HELP_HTML = f"""
 <ul>
 <li><b>Open</b>: <i>Ctrl+O</i>, the <i>Explorer…</i> / <i>Open file…</i> buttons (top right), or drag a file or folder onto the window. Supported: Shimadzu .lcd, Agilent .D folders (and .dx), Waters .raw folders, ANDI/netCDF .cdf, mzML, CSV/TXT tables; Thermo .raw and Bruker .d through ProteoWizard msconvert / ThermoRawFileParser when installed (<i>File &gt; Open Agilent .D / Waters .raw folder…</i> for folders).
     The ‹ › buttons (or <i>Ctrl+PgUp / Ctrl+PgDn</i>) open the previous / next file of the same folder; <i>File &gt; Open recent</i> lists the last files.</li>
-<li><b>Time cursor</b>: <i>Ctrl+← / Ctrl+→</i> step it (menu <i>Navigate</i>), or click on a chromatogram.</li>
+<li><b>Time cursor</b>: <i>Ctrl+← / Ctrl+→</i> step it (menu <i>Navigate</i>), or click on a chromatogram. <i>F</i> resets the zoom to the whole run.</li>
 <li><b>Chromatogram</b>: pick wavelength, band width and an optional reference band in the <i>Channel</i> tab; <i>Add channel</i> keeps a trace.</li>
 <li><b>UV-vis spectrum</b>: follows the time cursor. Mouse on the plot: wheel = zoom, drag = pan, double-click = reset.</li>
 <li><b>Peaks</b> are integrated automatically (tab <i>Peak detection</i>) or in <i>Manual windows</i>.</li>
@@ -109,6 +109,7 @@ class MainWindow(QtWidgets.QMainWindow):
                      'Open the method advisor with this chromatogram and its gradient (Ctrl+M)', self.to_advisor),
             theme=('Switch light / dark', 'theme', 'Ctrl+Shift+L', 'Switch between the light and the dark theme (Ctrl+Shift+L)',
                    self.toggle_theme),
+            reset=('&Reset zoom (whole run)', None, 'F', 'Show the whole run again, y automatic (F)', V('reset_zoom')),
             help=('&About / how to use', 'help', 'F1', 'How to use the program (F1)', self.show_help),
         )
         self.acts = {}
@@ -143,6 +144,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for label, key, fn in (('Previous time point', 'Ctrl+Left', lambda: core.app.btn_b1.qw.click()),
                                ('Next time point', 'Ctrl+Right', lambda: core.app.btn_f1.qw.click())):
             a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(fn)
+        nm.addAction(A['reset'])
         nm.addSeparator(); nm.addAction(A['prev']); nm.addAction(A['next'])
         vm = self.menuBar().addMenu('&View')
         self.theme_menu = theme.add_menu(self, vm)

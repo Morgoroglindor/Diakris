@@ -71,7 +71,7 @@ MS baseline and mouse zoom (viewer)
   "Add raw trace + fitted baseline columns" is ticked. Peak detection and integration use the corrected trace.
   Mouse (Spectrum tab > Mouse on the plots): chromatograms and mass spectrum: wheel = zoom time / m/z, ctrl+wheel or wheel on the
   axis numbers = zoom Y, left drag across a range = zoom into it (a band shows the range), right / middle drag = pan,
-  click on a chromatogram = move the cursor, double-click = reset.
+  click on a chromatogram = move the cursor, double-click or key F = reset (whole run, y automatic).
 
 Supported data (datasources.py; the viewer and the method advisor open them all)
   Format                         Status

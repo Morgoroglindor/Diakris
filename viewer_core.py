@@ -2985,7 +2985,10 @@ class PDAApp:
             w.call_later('pv-rest', 30, self._safe(self._pv_rest))
             return
         a, b = pv['xt']
-        self.set_view(a, b, mark_custom=True, draw=False)    # moves the view slider (and ends the frames)
+        whole = a <= float(self.ds.t[0]) + 1e-9 and b >= float(self.ds.t[-1]) - 1e-9
+        self.set_view(a, b, mark_custom=not whole, draw=False)   # moves the view slider (and ends the frames)
+        if whole:
+            self._vlock = True; self.zoom.value = 0.0; self._vlock = False     # 'whole run' in the zoom list
         self._fast = False
         self.draw_main()
         if self.ms_ok:
@@ -3006,6 +3009,11 @@ class PDAApp:
             for key, img, _f in self._pv_plots():
                 if key in pv['mo']:
                     img.overlay(None)
+
+    def reset_zoom(self):
+        """Back to the whole run with automatic y (key F), eased like a wheel zoom."""
+        self.__dict__.setdefault('_ylim', {}).clear()
+        self._pv_move((float(self.ds.t[0]), float(self.ds.t[-1])))
 
     def _reset_g(self, key):
         if key == 'MS':

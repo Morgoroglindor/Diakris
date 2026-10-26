@@ -182,3 +182,31 @@ def test_other_view_changes_end_the_frames(lcms):
     v.set_view(float(v.ds.t[0]), float(v.ds.t[-1]))          # e.g. the zoom list or a double-click
     assert v._pv is None and v.img_chrom.qw._ov is None
     assert not v._axes['C'][0].xaxis.get_animated()          # the full drawing shows matplotlib's own axes again
+
+
+def test_reset_zoom_returns_to_the_whole_run(lcms):
+    v = lcms
+    _wheel(v, notches=3.0, fx=0.3); _rest(v)
+    v._ylim = {'C': (v.mode.value, 0.0, 5.0)}                # a y zoom too
+    v.calls.update(main=0, ms=0)
+    v.reset_zoom()
+    _rest(v)
+    assert v.view.value == pytest.approx((float(v.ds.t[0]), float(v.ds.t[-1])))
+    assert not v._ylim and v.zoom.value == 0.0               # y automatic, 'whole run' in the zoom list
+    assert v.calls['main'] == 1
+
+
+def test_key_f_resets_the_zoom(qapp, pda_csv):
+    import os
+    import lc_viewer
+    import viewer_core as core
+    from PyQt6 import QtCore, QtGui
+    win = lc_viewer.MainWindow(os.path.abspath(pda_csv))
+    try:
+        assert win.acts['reset'].shortcut() == QtGui.QKeySequence('F')
+        core.app.set_view(2.0, 4.0, mark_custom=True)
+        win.acts['reset'].trigger(); _rest(core.app)
+        assert core.app.view.value == pytest.approx((float(core.app.ds.t[0]), float(core.app.ds.t[-1])))
+    finally:
+        core.app.close(); win.close()
+        core.HOSTED = False; core.load_async = core.on_open = None
