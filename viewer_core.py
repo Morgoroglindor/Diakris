@@ -190,7 +190,7 @@ REF_COLORS = ['#d62728', '#1f77b4', '#9467bd', '#ff7f0e', '#17becf', '#8c564b']
 # Other data files drawn over the chromatograms of the open one (tab 'Compare runs'). Module level, so they stay when
 # another file is opened. Each: dict(ds (Dataset), name, color, ls, lw, shift (min), factor, on, cache).
 COMPARE = []
-CMP_OPTS = dict(pda=True, ms=True)
+CMP_OPTS = dict(pda=True, ms=True, spec=True, mss=True, mode='overlay')   # where they show; 'overlay' or 'stack'
 CMP_COLORS = ['#D55E00', '#0072B2', '#009E73', '#CC79A7', '#E69F00', '#56B4E9', '#882255', '#999933']
 
 
@@ -1269,12 +1269,21 @@ class PDAApp:
         return out
 
     def _cmp_pda_lines(self, mode, span):
-        """The comparison runs on the PDA chromatogram, scaled as the channels are (normalize / stack)."""
+        """The comparison runs on the PDA chromatogram, scaled as the channels are (normalize), each on a level of its
+        own above this file's traces when stacked (Compare runs: Stack, or the Stack display mode)."""
+        tr = self._cmp_pda_traces()
+        if not tr:
+            return []
+        norm = lambda y: 1.0 / (float(np.abs(y).max()) or 1.0) if mode == 'normalize' else 1.0
+        stack = mode == 'stack' or CMP_OPTS['mode'] == 'stack'
+        if stack:                                            # the level step: the tallest trace as drawn
+            step = 1.1 * max([float(np.ptp(r['y'] * norm(r['y']))) for r in self.res]
+                             + [float(np.ptp(y2 * norm(y2))) for _r, _t, y2 in tr] + [1e-12])
+            base = len(self.res) if mode == 'stack' else 1   # Stack mode: after the stacked channels
         out = []
-        for k, (run, t2, y2) in enumerate(self._cmp_pda_traces()):
-            s = 1.0 / (float(np.abs(y2).max()) or 1.0) if mode == 'normalize' else 1.0
-            o = (len(self.res) + k) * 1.1 * span if mode == 'stack' else 0.0
-            out.append((run, t2, y2 * s + o))
+        for k, (run, t2, y2) in enumerate(tr):
+            o = (base + k) * step if stack else 0.0
+            out.append((run, t2, y2 * norm(y2) + o))
         return out
 
     def _cmp_ms_traces(self):
@@ -1312,8 +1321,57 @@ class PDAApp:
         return out
 
     def _cmp_ms_lines(self, norm, cs):
-        return [(run, label, t2, y2 / (float(y2.max()) or 1.0) if norm else y2 / cs)
-                for run, label, t2, y2 in self._cmp_ms_traces()]
+        tr = self._cmp_ms_traces()
+        sc = lambda y: 1.0 / (float(y.max()) or 1.0) if norm else 1.0 / cs
+        if not tr or CMP_OPTS['mode'] != 'stack':
+            return [(run, label, t2, y2 * sc(y2)) for run, label, t2, y2 in tr]
+        step = 1.1 * max([float(np.ptp(r['y'] * sc(r['y']))) for r in self.ms_res]
+                         + [float(np.ptp(y2 * sc(y2))) for _r, _l, _t, y2 in tr] + [1e-12])
+        runs = []                                            # a level per run (its TIC and EICs together)
+        for run, *_ in tr:
+            if run not in runs:
+                runs.append(run)
+        return [(run, label, t2, y2 * sc(y2) + (runs.index(run) + 1) * step) for run, label, t2, y2 in tr]
+
+    def _cmp_spec_lines(self, scale):
+        """(run, wavelength, spectrum, time) of each comparison run at the cursor (less its time shift), processed like
+        the cursor spectrum (averaging, lamp lines, smoothing; scale = this plot's normalisation)."""
+        if not COMPARE or not CMP_OPTS['spec']:
+            return []
+        out = []
+        for run in COMPARE:
+            ds = run['ds']
+            if not run['on'] or len(ds.wl) < 5:
+                continue
+            tr = self.tsel.value - run['shift']
+            if not ds.t[0] - 0.05 <= tr <= ds.t[-1] + 0.05:
+                continue
+            j = int(np.argmin(abs(ds.t - tr))); n = self.sp_avg.value
+            u = ds.A[max(0, j - n):j + n + 1].astype(float).mean(axis=0)
+            g, v = clean_spectrum(ds.wl, u, self.sp_bw.value, self.sp_mask.value, 1.0 if self.sp_bw.value else None)
+            v = v * run['factor']
+            out.append((run, g, v * scale(g, v), float(ds.t[j])))
+        return out
+
+    def _cmp_mss_lines(self, cs):
+        """(run, m/z, intensity / cs, time) of each comparison run at the MS cursor (less its time shift): same event and
+        scan averaging as this file."""
+        if not COMPARE or not CMP_OPTS['mss'] or not self.ms_ok:
+            return []
+        out = []
+        for run in COMPARE:
+            src = run['ds'].source
+            if not run['on'] or not getattr(src, 'has_ms', False) or not src.events:
+                continue
+            e = self.ev.value if self.ev.value in src.events else sorted(src.events)[0]
+            sel = src.events[e]; tm = src.t_min[sel]; tr = self.ms_t.value - run['shift']
+            if not tm[0] - 0.1 <= tr <= tm[-1] + 0.1:
+                continue
+            j = int(np.argmin(abs(tm - tr))); n = self.ms_avg.value
+            mz, it = self.ms_spectrum(sel[max(0, j - n):j + n + 1], src)
+            if len(mz):
+                out.append((run, mz, it * run['factor'] / cs, float(tm[j])))
+        return out
 
     def _cmp_page(self, page, row, note):
         px = lambda v: w.Layout(width=f'{v}px')
@@ -1327,6 +1385,12 @@ class PDAApp:
         self.cm_pda = w.Checkbox(CMP_OPTS['pda'], description='Show on the PDA chromatogram', indent=False, layout=px(250))
         self.cm_ms = w.Checkbox(CMP_OPTS['ms'], description='Show on the MS chromatograms', indent=False, layout=px(250))
         self.cm_ms.disabled = not self.ms_ok
+        self.cm_spec = w.Checkbox(CMP_OPTS['spec'], description='Show on the UV-vis spectrum', indent=False, layout=px(230))
+        self.cm_mss = w.Checkbox(CMP_OPTS['mss'], description='Show on the mass spectrum', indent=False, layout=px(220))
+        self.cm_mss.disabled = not self.ms_ok
+        self.cm_mode = w.ToggleButtons(options=[('Overlay', 'overlay'), ('Stack', 'stack')], value=CMP_OPTS['mode'],
+                                       style={'button_width': '90px'})
+        self.cm_mode.tooltip = 'Draw the runs over this file (overlay) or each on its own level above it (stack), on every plot'
         self.cm_list = w.Select(options=[], rows=6, layout=w.Layout(width='100%'))
         self.cm_del = w.Button(description='Remove', layout=px(90)); self.cm_clear = w.Button(description='Clear all', layout=px(90))
         self.cm_on = w.Checkbox(True, description='Show this run', indent=False, layout=px(200))
@@ -1345,25 +1409,29 @@ class PDAApp:
         for a, k in (('cm_on', 'on'), ('cm_name', 'name'), ('cm_color', 'color'), ('cm_ls', 'ls'), ('cm_lw', 'lw'),
                      ('cm_shift', 'shift'), ('cm_factor', 'factor')):
             getattr(self, a).observe(S(lambda ch, k=k: self._on_cm_edit(k, ch)), 'value')
-        for a, k in (('cm_pda', 'pda'), ('cm_ms', 'ms')):
+        for a, k in (('cm_pda', 'pda'), ('cm_ms', 'ms'), ('cm_spec', 'spec'), ('cm_mss', 'mss')):
             getattr(self, a).observe(S(lambda ch, k=k: (CMP_OPTS.__setitem__(k, bool(ch['new'])), self._cmp_redraw())), 'value')
+        self.cm_mode.observe(S(lambda ch: (CMP_OPTS.__setitem__('mode', ch['new']), self._cmp_redraw())), 'value')
         for b, fn in ((self.cm_add, self._cm_add), (self.cm_dir, lambda: self._cm_add(True)),
                       (self.cm_del, self._cm_remove), (self.cm_clear, self._cm_clear)):
             b.on_click(S(lambda _b, fn=fn: fn()))
         self._clock = False
         self._push_cmp()
-        return page(row(self.cm_add, self.cm_dir, self.cm_pda, self.cm_ms),
+        return page(row(self.cm_add, self.cm_dir),
+                    row(w.Label('Show on', layout=px(70)), self.cm_pda, self.cm_ms, self.cm_spec, self.cm_mss),
+                    row(w.Label('Display', layout=px(70)), self.cm_mode),
                     w.HBox([w.VBox([sub('Runs'), self.cm_list, row(self.cm_del, self.cm_clear)],
                                    layout=w.Layout(width='49%', min_width='400px')),
                             w.VBox([sub('Selected run'), self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw,
                                     self.cm_shift, self.cm_factor], layout=w.Layout(width='49%', min_width='400px'))],
                            layout=w.Layout(align_items='flex-start', flex_flow='row wrap', justify_content='space-between')),
                     self.cm_info,
-                    note('Other runs are drawn over the chromatograms of this file. On the PDA chromatogram each run is taken at the '
-                         'live channel (wavelength - also the slider left of the chromatogram -, band width, reference band and '
-                         'baseline), on the MS chromatograms with the same event, TIC / EIC m/z and MS baseline: change them and '
-                         'the runs follow. Normalize and Stack (Channel tab) apply to them too. The runs stay when you open '
-                         'another file, and are part of saved figures.'))
+                    note('Other runs are drawn with this file. On the PDA chromatogram each run is taken at the live channel '
+                         '(wavelength - also the slider left of the chromatogram -, band width, reference band and baseline), on '
+                         'the MS chromatograms with the same event, TIC / EIC m/z and MS baseline; the UV-vis and mass spectra are '
+                         'those at the cursor (minus the run\'s time shift), averaged and smoothed like this file\'s. Change '
+                         'the settings and the runs follow. <i>Stack</i> puts each run on its own level above this file on every '
+                         'plot. The runs stay when you open another file, and are part of saved figures.'))
 
     def _cmp_sel(self):
         v = self.cm_list.value
@@ -1400,9 +1468,9 @@ class PDAApp:
             self._clock = False
 
     def _cmp_redraw(self):
-        self.draw_main()
+        self.draw_main(); self.draw_spec()
         if self.ms_ok:
-            self.draw_ms_chrom()
+            self.draw_ms_chrom(); self.draw_ms_spec()
         self.update_status(); self._export_preview()
 
     def _cm_add(self, folder=False):
@@ -3266,8 +3334,16 @@ class PDAApp:
             seen = [v[(g >= x0) & (g <= x1)] for g, v in A['series']] + [np.zeros(1)]
             return nice_ylim(seen, top=0.2 if A['up'] else 0.05, bottom=0.2 if A['down'] else 0.03)
         mz, it = self._ms_auto
-        vis = (mz >= x0) & (mz <= x1)
-        return 0.0, float((it[vis] if vis.any() else it).max()) * 1.15
+        return 0.0, self._ms_top(mz, it, x0, x1, True) * 1.15
+
+    def _ms_top(self, mz, it, x0, x1, visible):
+        """Tallest stem of the mass spectrum (with the comparison runs, stacked or not), in x0..x1 when `visible`."""
+        tops = []
+        for m, y in [(mz, it)] + list(getattr(self, '_ms_cmp', [])):
+            sel = y[(m >= x0) & (m <= x1)] if visible else y
+            if len(sel):
+                tops.append(float(sel.max()))
+        return max(tops) if tops else float(it.max())
 
     def _sv_move(self, key, x=None, y=None, now=False, auto=False, reset=False):
         st = self._gstate.get(key, {})
@@ -3611,6 +3687,14 @@ class PDAApp:
             ax.plot(self.ds.wl, u * sc, color=P['raw_color'], lw=raw_lw, zorder=1)
         ax.plot(g, v * sc, color=P['color'], lw=P['line'], label=f'{self.ds.t[j]:.2f} min (cursor)', zorder=3)
         seen.append((v * sc)[(g >= x0) & (g <= x1)])
+        cmp_series = []                                      # comparison runs, overlaid or stacked
+        cmp = self._cmp_spec_lines(scale)
+        step = 1.1 * max([float(np.ptp(v * sc))] + [float(np.ptp(vc)) for _r, _g, vc, _t in cmp] + [1e-12])
+        for k, (run, gc, vc, tc) in enumerate(cmp):
+            o = (k + 1) * step if CMP_OPTS['mode'] == 'stack' else 0.0
+            ax.plot(gc, vc + o, color=run['color'], ls=run['ls'], lw=P['line'] * 0.8 * run['lw'],
+                    label=f"{run['name']} ({tc:.2f} min)", zorder=2.5)
+            seen.append((vc + o)[(gc >= x0) & (gc <= x1)]); cmp_series.append((gc, vc + o))
         nref = self._draw_refs(ax, g, v, sc, x0, x1, seen)
         maxima, minima = band_extrema(g, v)
         minima = minima if jb is not None else []          # negative bands only mean something in difference spectra
@@ -3636,7 +3720,7 @@ class PDAApp:
         ax.set_xlabel('Wavelength (nm)')
         yu = y_unit(self.ds.source)
         ax.set_ylabel(y_norm(self.ds.source) if norm else ('Δ' + yu if jb is not None else yu))
-        if self.pins or nref:
+        if self.pins or nref or cmp:
             legend(ax, fontsize=P['legend_size'], loc='upper right', handlelength=1.4, borderaxespad=0.6)
         title = f'{self.ds.t[j]:.2f}' + (f' − {self.ds.t[jb]:.2f}' if jb is not None else '') + ' min'
         if n > 1:
@@ -3647,7 +3731,7 @@ class PDAApp:
         f.canvas.draw(); self.img_spec.value = to_png(f)
         self._g_note('S', geo=(G['left'], G['bot'], G['axw'], G['axh']), lim=(y0, y1), xl=(x0, x1))
         self._axes = dict(getattr(self, '_axes', {}), S=(ax, None))
-        self._sp_auto = dict(series=[(g, v * sc)] + self._pin_series(scale, jc), up=up, down=down)
+        self._sp_auto = dict(series=[(g, v * sc)] + self._pin_series(scale, jc) + cmp_series, up=up, down=down)
         if self.sp_ylim is None:
             self._sync_axes(auto_y=(y0, y1))                 # the Y sliders show the automatic limits
         self._export_preview()
@@ -3694,8 +3778,9 @@ class PDAApp:
         f.canvas.draw(); self.bg['H'] = f.canvas.copy_from_bbox(f.bbox)
         self.blit('H', f, [self.cur_h], self.img_heat)
 
-    def ms_spectrum(self, scan_idx):
-        mz = np.concatenate([self.ds.source.scans[i][0] for i in scan_idx]); it = np.concatenate([self.ds.source.scans[i][1] for i in scan_idx]).astype(float)
+    def ms_spectrum(self, scan_idx, src=None):
+        src = self.ds.source if src is None else src
+        mz = np.concatenate([src.scans[i][0] for i in scan_idx]); it = np.concatenate([src.scans[i][1] for i in scan_idx]).astype(float)
         if len(mz) == 0: return mz, it
         g = np.round(mz * 20).astype(int); u, inv = np.unique(g, return_inverse=True)
         return u / 20.0, np.bincount(inv, weights=it) / len(scan_idx)      # m/z grid is exactly 1/20 (raw uint16 / 20)
@@ -3780,12 +3865,25 @@ class PDAApp:
             cs, unit = counts_scale(float(it.max())); it = it / cs
             stems = np.column_stack([np.zeros_like(it), it, np.full_like(it, np.nan)]).ravel()   # one path: fast
             ax.plot(np.repeat(mz, 3), stems, color=P['color'], lw=P['line'])
-            x0, x1, y0, y1 = mz.min() - 10, mz.max() + 10, 0.0, float(it.max()) * 1.15
-            self._ms_mzrange = (float(mz.min()), float(mz.max()))
+            cmpl = self._cmp_mss_lines(cs); self._ms_cmp = []
+            step = 1.1 * max([float(it.max())] + [float(c[2].max()) for c in cmpl])
+            for k, (run, mzc, itc, tc) in enumerate(cmpl):   # comparison runs: overlaid stems, or each on its level
+                o = (k + 1) * step if CMP_OPTS['mode'] == 'stack' else 0.0
+                st_ = np.column_stack([np.full_like(itc, o), itc + o, np.full_like(itc, np.nan)]).ravel()
+                ax.plot(np.repeat(mzc, 3), st_, color=run['color'], lw=P['line'], label=f"{run['name']} ({tc:.2f} min)",
+                        zorder=1.9)
+                if o:
+                    ax.axhline(o, color=run['color'], lw=0.5 * P['line'], alpha=0.5)
+                self._ms_cmp.append((mzc, itc + o))
+            if cmpl:
+                legend(ax, fontsize=P['legend_size'], loc='upper right', handlelength=1.2, borderaxespad=0.6)
+            lo_, hi_ = min([mz.min()] + [c[1].min() for c in cmpl]), max([mz.max()] + [c[1].max() for c in cmpl])
+            x0, x1, y0 = lo_ - 10, hi_ + 10, 0.0
+            self._ms_mzrange = (float(lo_), float(hi_))
             if self._mss_x: x0, x1 = self._mss_x
             vis_ = (mz >= x0) & (mz <= x1)
+            y1 = self._ms_top(mz, it, x0, x1, bool(self._mss_x)) * 1.15    # zoomed: fit the tallest visible ion
             if self._mss_y: y0, y1 = self._mss_y
-            elif self._mss_x and vis_.any(): y1 = float(it[vis_].max()) * 1.15       # zoomed: fit the tallest visible ion
             ax.set_xlim(x0, x1); ax.set_ylim(y0, y1)
             self._g_note('MS', lim=(y0, y1), xl=(x0, x1))
             self._ms_auto = (mz, it)

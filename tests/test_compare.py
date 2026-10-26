@@ -20,7 +20,7 @@ def _run(tmp_path, name, rt, height, ms_rt=None):
 @pytest.fixture
 def two(qapp, tmp_path):
     import viewer_core as core
-    core.COMPARE.clear(); core.CMP_OPTS.update(pda=True, ms=True)
+    core.COMPARE.clear(); core.CMP_OPTS.update(pda=True, ms=True, spec=True, mss=True, mode='overlay')
     v = core.start(_run(tmp_path, 'main', 3.0, 100, ms_rt=3.02)); v.ui()
     other = _run(tmp_path, 'other', 6.0, 250, ms_rt=6.02)
     yield v, other, tmp_path
@@ -107,3 +107,39 @@ def test_runs_in_the_combined_figure(two):
     fig = v.combined_figure()
     labels = [ln.get_label() for sf in fig.subfigs for ax in sf.axes for ln in ax.lines]
     assert 'other' in labels and 'other: TIC' in labels
+
+
+# ---- spectra, and overlay / stack
+def test_runs_on_the_uv_and_mass_spectra(two):
+    v, other, _ = two
+    v.add_compare(other)
+    v.tsel.value = 6.0; v.draw_spec(); v.draw_ms_spec()
+    uv = [ln for ln in v.figS.axes[0].lines if ln.get_label().startswith('other (')]
+    assert uv and abs(uv[0].get_xdata()[np.argmax(uv[0].get_ydata())] - 254) < 6     # its spectrum, at the cursor
+    ms = [ln for ln in v.figMS.axes[0].lines if ln.get_label().startswith('other (')]
+    assert ms and 301.1 in np.round(ms[0].get_xdata(), 1)
+    v.cm_spec.value = False; v.cm_mss.value = False
+    assert not [ln for ln in v.figS.axes[0].lines if ln.get_label().startswith('other (')]
+    assert not [ln for ln in v.figMS.axes[0].lines if ln.get_label().startswith('other (')]
+
+
+def test_stack_puts_each_run_on_its_own_level(two):
+    import viewer_core as core
+    v, other, tmp = two
+    v.add_compare(other)
+    main = [ln for ln in v.figC.axes[0].lines if '[live]' in ln.get_label()][0]
+    v.cm_mode.value = 'stack'
+    try:
+        run = _lines(v.figC)['other']
+        assert run.get_ydata().min() > 0.9 * main.get_ydata().max()                  # above this file's trace
+        assert v._gstate['C']['lim'][1] > run.get_ydata().max()
+        assert _lines(v.figMC)['other: TIC'].get_ydata().min() > 0.9 * max(ln.get_ydata().max() for ln in v.figMC.axes[0].lines if ln.get_label() == 'TIC')
+        v.tsel.value = 6.0; v.draw_spec()
+        uvl = [ln for ln in v.figS.axes[0].lines if ln.get_label().startswith('other (')][0]
+        cur = [ln for ln in v.figS.axes[0].lines if '(cursor)' in ln.get_label()][0]
+        assert np.nanmin(uvl.get_ydata()) > 0.9 * np.nanmax(cur.get_ydata())
+        assert v._gstate['MS']['lim'][1] > 1.1                                       # room for the stacked run
+        v.cm_mode.value = 'overlay'
+        assert _lines(v.figC)['other'].get_ydata().min() < 1.0
+    finally:
+        core.CMP_OPTS['mode'] = 'overlay'

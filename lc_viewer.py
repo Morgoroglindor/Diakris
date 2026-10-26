@@ -36,7 +36,7 @@ HELP_HTML = f"""
 <li><b>Time cursor</b>: <i>Ctrl+← / Ctrl+→</i> step it (menu <i>Navigate</i>), or click on a chromatogram. <i>F</i> resets the zoom to the whole run.</li>
 <li><b>Chromatogram</b>: pick wavelength, band width and an optional reference band in the <i>Channel</i> tab; <i>Add channel</i> keeps a trace.</li>
 <li><b>UV-vis spectrum</b>: follows the time cursor. The wavelength of the live channel is set with the slider left of the chromatogram (or in the Channel tab).</li>
-<li><b>Compare runs</b> tab: add other data files; they are drawn over the PDA and / or MS chromatograms at the same channel and MS settings (colour, time shift and scale per run).</li>
+<li><b>Compare runs</b> tab: add other data files; their chromatograms (same channel and MS settings) and their UV-vis and mass spectra at the cursor are drawn with this file's, overlaid or stacked (colour, time shift and scale per run).</li>
 <li><b>Peaks</b> are integrated automatically (tab <i>Peak detection</i>) or in <i>Manual windows</i>.</li>
 <li><b>Save figures</b> / <b>Export data</b> tabs write PNG, PDF, SVG, TIFF, JPG and CSV files.</li>
 <li><b>Mouse on the plots</b> (tab Spectrum, on by default), the same on the chromatograms, the UV-vis and the mass spectrum: the wheel zooms time / m/z around the pointer, ctrl+wheel or the wheel over the axis numbers zooms Y, <i>dragging with the left button across a range zooms into it</i>, dragging with the right button pans, a click on a chromatogram moves the cursor, double-click resets (<i>F</i>: every plot).</li>

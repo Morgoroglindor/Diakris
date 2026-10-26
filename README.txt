@@ -113,8 +113,10 @@ Speed (viewer)
 Compare runs (viewer, tab "Compare runs")
   Add other data files (or .D / .raw folders): each is drawn over the PDA chromatogram (at the live channel: wavelength,
   band, reference band, baseline) and / or the MS chromatograms (same event, TIC / EIC m/z, MS baseline), in its own colour,
-  with line style / width, a time shift and a scale factor per run; Normalize / Stack apply to them too. The y range, the
-  legend, saved figures and the combined PDA + MS figure include them; they stay when another file is opened.
+  with line style / width, a time shift and a scale factor per run; their UV-vis and mass spectra at the cursor (less the
+  run's time shift, processed like this file's) go on the two spectrum plots. Show on: PDA chromatogram / MS chromatograms /
+  UV-vis spectrum / mass spectrum; Display: Overlay, or Stack (each run on its own level above this file, on every plot).
+  The y range, the legend, saved figures and the combined PDA + MS figure include them; they stay when another file opens.
 
 Reference spectra (viewer, tab "Reference spectra")
   Load a reference from a CSV/TXT (wavelength, absorbance), keep the cursor spectrum as a reference, or take the spectrum at a
