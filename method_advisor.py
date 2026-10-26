@@ -95,6 +95,7 @@ class OptThread(QtCore.QThread):
 class AdvisorWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
+        theme.register_window(self)
         self.setWindowTitle('Method advisor')
         if not theme.restore_geometry(self, 'advisor'):
             self.resize(1450, 900)
@@ -576,12 +577,11 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def _style_buttons(self):
         import qtwidgets
-        css = qtwidgets.primary_css(ACCENT, padding='6px 12px')
-        for b in (self.btn_adv, self.btn_opt):
-            b.setStyleSheet(css)
+        for b in (self.btn_adv, self.btn_opt):                 # accent buttons: colours from the application stylesheet
+            qtwidgets.style_role(b, 'pdaPrimary')
+            b.setMinimumHeight(30)
 
     def _theme_changed(self):
-        self._style_buttons()
         if self._advice_html: self.advice.setHtml(_th(self._advice_html))
         if self._method_html: self.method_txt.setHtml(_th(self._method_html))
         if 0 <= self.cur < len(self.runs):

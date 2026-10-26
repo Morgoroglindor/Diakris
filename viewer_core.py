@@ -1705,7 +1705,8 @@ class PDAApp:
         self.tsel.value = float(self._jump_rts[ch['new']])
         self._jlock = True; self.jump.value = -1; self._jlock = False
 
-    def set_view(self, a, b, mark_custom=False):
+    def set_view(self, a, b, mark_custom=False, draw=True):
+        self._pv_cancel()
         t0, t1 = float(self.ds.t[0]), float(self.ds.t[-1]); width = max(b - a, 10 * self.dt)
         a = min(max(a, t0), t1 - width); b = min(a + width, t1)
         self._vlock = True
@@ -1713,11 +1714,13 @@ class PDAApp:
         if mark_custom:
             self.zoom.value = -1.0
         self._vlock = False
-        self.redraw()
+        if draw:
+            self.redraw()
 
     def _on_view(self, ch):
         if self._vlock:
             return
+        self._pv_cancel()
         a, b = ch['new']
         if b - a < 10 * self.dt:
             return self.set_view(a, b, mark_custom=True)
@@ -2679,10 +2682,25 @@ class PDAApp:
     _mss_y = None
     _gdrag = None
 
-    def _g_note(self, key, geo=None, lim=None):
+    @staticmethod
+    def _tick_areas(fig, ax):
+        """Where the time and y tick numbers of `ax` were drawn (fractions of the picture: x, y from the top, w, h) -
+        blanked while a zoom preview runs, since they no longer match."""
+        r = fig.canvas.get_renderer(); W, H = fig.bbox.width, fig.bbox.height; out = []
+        for labels in (ax.get_xticklabels(), ax.get_yticklabels()):
+            boxes = [t.get_window_extent(r) for t in labels if t.get_visible() and t.get_text()]
+            if boxes:
+                x0 = min(b.x0 for b in boxes) - 2; x1 = max(b.x1 for b in boxes) + 2
+                y0 = min(b.y0 for b in boxes) - 1; y1 = max(b.y1 for b in boxes) + 1
+                out.append((x0 / W, 1 - y1 / H, (x1 - x0) / W, (y1 - y0) / H))
+        return out
+
+    def _g_note(self, key, geo=None, lim=None, xl=None, blank=None):
         d = self.__dict__.setdefault('_gstate', {}).setdefault(key, {})
+        if blank is not None: d['blank'] = blank
         if geo is not None: d['geo'] = geo
         if lim is not None: d['lim'] = lim
+        if xl is not None: d['xl'] = xl
 
     def _y_override(self, key, tag, y0, y1):
         o = self.__dict__.setdefault('_ylim', {}).get(key)
@@ -2714,10 +2732,11 @@ class PDAApp:
         if key == 'MS':
             x0, x1, y0, y1 = self._gstate['MS']['lim']
         else:
-            (x0, x1), (y0, y1) = self.view.value, self._gstate[key]['lim']
+            pv = self._pv
+            (x0, x1), (y0, y1) = (pv['xt'], pv['yt'][key]) if pv else (self.view.value, self._gstate[key]['lim'])
         return (x0, x1), (y0, y1)
 
-    def _apply_g(self, key, x=None, y=None):
+    def _apply_g(self, key, x=None, y=None, now=False):
         if key == 'MS':
             if x is not None:
                 lo, hi = self._ms_mzrange
@@ -2728,13 +2747,135 @@ class PDAApp:
         if y is not None:
             tag = self.mode.value if key == 'C' else self.ms_norm.value
             self.__dict__.setdefault('_ylim', {})[key] = (tag, y[0], y[1])
-        self._fast = True                                          # traces only now, full quality when the mouse stops
+        self._pv_move(x, now=now)                                  # stretch the picture now, draw when the mouse rests
+
+    # ---- smooth zoom / pan of the chromatograms
+    # The wheel and drags move a target view. The pictures already drawn are stretched towards it at once (a transform of
+    # the image, no drawing: cheap, so it runs at screen rate), easing in over ~0.1 s; the real drawing happens once, when
+    # the view has rested for PV_REST_MS. The y limits of the preview are those the drawing will use (_c_ylim / _mc_ylim).
+    _pv = None                                               # dict(xs, xt: shown / target x; ys, yt: same per plot)
+    PV_EASE = 0.38                                           # share of the remaining way covered per frame (~60 / s)
+    PV_REST_MS = 140
+
+    def _c_ylim(self, v0, v1):
+        """Y limits of the PDA chromatogram for the time range v0..v1 (as draw_main sets them)."""
+        mode = self.mode.value
+        span = max([float(np.ptp(r['y'])) for r in self.res] or [1.0]) or 1.0
+        vis = (self.ds.t >= v0) & (self.ds.t <= v1); seen, lab, neg = [], False, False
+        for i, r in enumerate(self.res):
+            y = r['y']
+            s = 1.0 / (float(np.abs(y).max()) or 1.0) if mode == 'normalize' else 1.0
+            o = i * 1.1 * span if mode == 'stack' else 0.0
+            if self.show_bl.value and np.any(r['bl']):
+                seen += [r['y_raw'][vis] * s + o, r['bl'][vis] * s + o]
+            seen.append(y[vis] * s + o)
+            for q in r['peaks']:
+                if v0 <= q['rt'] <= v1:
+                    lab = True; neg = neg or q.get('sign', 1) < 0
+        lab = lab and self.labels.value
+        y0, y1 = nice_ylim(seen, top=0.13 if lab else 0.05, bottom=0.12 if lab and neg else 0.05)
+        return self._y_override('C', mode, y0, y1)
+
+    def _mc_ylim(self, v0, v1):
+        """Y limits of the MS chromatograms for the time range v0..v1 (as draw_ms_chrom sets them)."""
+        norm = self.ms_norm.value; seen, lab = [], False
+        cs, _unit = counts_scale(max([float(r['y'].max()) for r in self.ms_res] or [1.0]))
+        for r in self.ms_res:
+            y = r['y']; s = 1.0 / (float(y.max()) or 1.0) if norm else 1.0 / cs
+            vis = (r['t'] >= v0) & (r['t'] <= v1)
+            if self.ms_showbl.value and np.any(r['bl']):
+                seen += [r['y_raw'][vis] * s, r['bl'][vis] * s]
+            seen.append(y[vis] * s)
+            lab = lab or any(v0 <= q['rt'] <= v1 for q in r['peaks'])
+        lab = lab and self.labels.value
+        y0, y1 = nice_ylim(seen, top=0.15 if lab else 0.05, bottom=0.03)
+        return self._y_override('MC', norm, y0, y1)
+
+    def _pv_plots(self):
+        return [('C', self.img_chrom, self.figC)] + ([('MC', self.img_msc, self.figMC)] if self.ms_ok else [])
+
+    def _clamp_view(self, a, b):
+        t0, t1 = float(self.ds.t[0]), float(self.ds.t[-1])
+        width = min(max(b - a, 10 * self.dt), t1 - t0)
+        a = min(max(a, t0), t1 - width)
+        return a, a + width
+
+    def _pv_move(self, x=None, now=False):
+        """New target view x = (a, b) (None: keep it, e.g. only a y zoom changed). now: no easing (drags follow the
+        pointer)."""
+        plots = self._pv_plots(); st = getattr(self, '_gstate', {})
+        if any('xl' not in st.get(k, {}) for k, _i, _f in plots):            # nothing drawn yet: draw directly
+            if x is not None:
+                self.set_view(x[0], x[1], mark_custom=True)
+            else:
+                self.redraw()
+            return
+        pv = self._pv
+        if pv is None:                                       # start from what the pictures show
+            pv = self._pv = dict(xs=st['C']['xl'], xt=st['C']['xl'], ys={k: st[k]['lim'] for k, _i, _f in plots})
         if x is not None:
-            self.set_view(x[0], x[1], mark_custom=True)
-        elif key == 'C':
-            self.draw_main(); w.call_later('settle', 200, self._safe(self._settle))
-        else:
-            self.draw_ms_chrom(); w.call_later('settle', 200, self._safe(self._settle))
+            pv['xt'] = self._clamp_view(*x)
+        a, b = pv['xt']
+        pv['yt'] = {'C': self._c_ylim(a, b), **({'MC': self._mc_ylim(a, b)} if self.ms_ok else {})}
+        if now:
+            pv['xs'], pv['ys'] = pv['xt'], dict(pv['yt'])
+        self._pv_frame()
+        w.call_later('pv-rest', self.PV_REST_MS, self._safe(self._pv_rest))
+
+    def _pv_frame(self):
+        """One animation step: ease the shown view towards the target and stretch the pictures to it."""
+        pv = self._pv
+        if pv is None:
+            return
+        e = self.PV_EASE
+
+        def ease(s, t, span):
+            nxt = tuple(a + (b - a) * e for a, b in zip(s, t))
+            return (t, True) if max(abs(a - b) for a, b in zip(nxt, t)) < 0.002 * span else (nxt, False)
+        pv['xs'], done = ease(pv['xs'], pv['xt'], pv['xt'][1] - pv['xt'][0])
+        for k in pv['yt']:
+            pv['ys'][k], ok = ease(pv['ys'][k], pv['yt'][k], (pv['yt'][k][1] - pv['yt'][k][0]) or 1.0)
+            done = done and ok
+        self._pv_show()
+        if not done:
+            w.call_later('pv-frame', 16, self._safe(self._pv_frame))
+
+    def _pv_show(self):
+        pv = self._pv
+        for key, img, fig in self._pv_plots():
+            st = self._gstate[key]; left, bot, axw, axh = st['geo']
+            (rx0, rx1), (ry0, ry1) = st['xl'], st['lim']
+            (x0, x1), (y0, y1) = pv['xs'], pv['ys'][key]
+            W, H = fig.get_size_inches()
+            u0, u1 = (x0 - rx0) / (rx1 - rx0), (x1 - rx0) / (rx1 - rx0)        # shown range within the drawn one
+            v0, v1 = (y0 - ry0) / (ry1 - ry0), (y1 - ry0) / (ry1 - ry0)
+            img.preview((left / W, 1 - (bot + axh) / H, axw / W, axh / H), (u0, 1 - v1, u1 - u0, v1 - v0),
+                        theme.T['fig_bg'], st.get('blank', ()))     # the tick numbers no longer match: blanked
+
+    def _pv_rest(self):
+        """The view has rested: draw it for real (once), then the map and the export preview a moment later."""
+        pv = self._pv
+        if pv is None:
+            return
+        if pv['xs'] != pv['xt'] or pv['ys'] != pv['yt']:     # still easing in: wait for the last frame
+            w.call_later('pv-rest', 30, self._safe(self._pv_rest))
+            return
+        a, b = pv['xt']
+        self.set_view(a, b, mark_custom=True, draw=False)    # moves the view slider (and ends the preview)
+        self._fast = False
+        self.draw_main()
+        if self.ms_ok:
+            self.draw_ms_chrom()
+        w.call_later('settle', 150, self._safe(self._after_view))
+
+    def _after_view(self):
+        self.draw_heat(); self._export_preview()
+
+    def _pv_cancel(self):
+        if self._pv is not None:
+            self._pv = None
+            for _k, img, _f in self._pv_plots():
+                img.preview(None)
 
     def _reset_g(self, key):
         if key == 'MS':
@@ -2762,7 +2903,10 @@ class PDAApp:
         if typ == 'dblclick':
             self._reset_g(key)
         elif typ == 'wheel':
-            f = (0.8 if e.get('deltaY', 0) < 0 else 1.25) ** max(int(e.get('steps', 1)), 1)     # wheel up = zoom in
+            if 'notches' in e:                                      # wheel up = zoom in; touchpads send fractions
+                f = 1.25 ** -float(e['notches'])
+            else:
+                f = (0.8 if e.get('deltaY', 0) < 0 else 1.25) ** max(int(e.get('steps', 1)), 1)
             zx = region in ('axes', 'x') and not (region == 'axes' and e.get('ctrlKey'))
             zy = region == 'y' or (region == 'axes' and bool(e.get('ctrlKey')))
             self._apply_g(key, x=(xp - (xp - x0) * f, xp + (x1 - xp) * f) if zx else None,
@@ -2777,7 +2921,7 @@ class PDAApp:
             d['moved'] = True
             dx, dy = fx - d['fx'], fy - d['fy']; a, b = d['xl']; c, g = d['yl']
             pan_y = (self._mss_y is not None) if key == 'MS' else (self.__dict__.get('_ylim', {}).get(key) is not None)
-            self._apply_g(key, x=(a - dx * (b - a), b - dx * (b - a)) if d['region'] in ('axes', 'x') else None,
+            self._apply_g(key, now=True, x=(a - dx * (b - a), b - dx * (b - a)) if d['region'] in ('axes', 'x') else None,
                           y=(c - dy * (g - c), g - dy * (g - c)) if (pan_y and d['region'] in ('axes', 'y')) else None)
 
     def add_manual(self):
@@ -2845,11 +2989,9 @@ class PDAApp:
                     ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=FA, linewidths=0))
                     ax.add_collection(LineCollection(segs, colors=col_, linewidths=0.8 * LW, linestyles=lss))
         lab = self.labels.value and bool(marks)
-        y0, y1 = nice_ylim(seen, top=0.13 if lab else 0.05,
-                           bottom=0.12 if lab and any(m[4] for m in marks) else 0.05)
-        y0, y1 = self._y_override('C', self.mode.value, y0, y1)
+        y0, y1 = self._c_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
-        self._g_note('C', lim=(y0, y1))
+        self._g_note('C', lim=(y0, y1), xl=(v0, v1))
         w0, w1 = self.win.value                              # shade what the detection window leaves out
         for a, b in ((self.ds.t[0], w0), (w1, self.ds.t[-1])):
             if b > a: ax.axvspan(a, b, color='0.5', alpha=0.08, lw=0)
@@ -2875,6 +3017,7 @@ class PDAApp:
             return
         self.cur_c = ax.axvline(self.tsel.value, color=ACCENT, lw=1.3, animated=True)
         f.canvas.draw(); self.bg['C'] = f.canvas.copy_from_bbox(f.bbox)
+        self._g_note('C', blank=self._tick_areas(f, ax))
         self.blit('C', f, [self.cur_c], self.img_chrom)
 
     def spectrum_at(self, tt):
@@ -3042,10 +3185,9 @@ class PDAApp:
                 if polys:
                     ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=STYLE['fill_alpha'], linewidths=0))
         lab = self.labels.value and bool(marks)
-        y0, y1 = nice_ylim(seen, top=0.15 if lab else 0.05, bottom=0.03)
-        y0, y1 = self._y_override('MC', norm, y0, y1)
+        y0, y1 = self._mc_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
-        self._g_note('MC', lim=(y0, y1))
+        self._g_note('MC', lim=(y0, y1), xl=(v0, v1))
         if lab and not fast:
             label_peaks(ax, marks, v0, v1, y0, y1, axw, axh)
         if self.ms_res:
@@ -3062,6 +3204,7 @@ class PDAApp:
             return
         self.cur_ms = ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3, animated=True)
         f.canvas.draw(); self.bg['MC'] = f.canvas.copy_from_bbox(f.bbox)
+        self._g_note('MC', blank=self._tick_areas(f, ax))
         self.blit('MC', f, [self.cur_ms], self.img_msc, self.ms_t.value)
 
     def ms_scan(self):

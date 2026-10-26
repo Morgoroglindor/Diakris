@@ -25,37 +25,67 @@ def test_palette_sets_every_frame_shade(qapp, name):
         theme.set('light')
 
 
+def _hosted(qapp, viewer):
+    """The viewer in a window that carries the stylesheet, as in the program."""
+    from PyQt6 import QtWidgets
+    win = QtWidgets.QMainWindow(); theme.register_window(win)
+    win.setCentralWidget(viewer.ui().qw); win.resize(1300, 900); win.show(); qapp.processEvents()
+    return win
+
+
+def _bg(widget):
+    """Rendered background colour just inside the widget's left edge (inside a 1 px border)."""
+    return widget.grab().toImage().pixelColor(3, widget.height() // 2).name().lower()
+
+
 def test_switch_at_run_time_recolours_viewer_widgets(qapp, pda_csv, light_after):
     import viewer_core as core
-    import qtwidgets as w
     theme.apply(qapp, 'light')
-    v = core.start(pda_csv); v.ui()
+    v = core.start(pda_csv); win = _hosted(qapp, v)
     theme.listeners.append(core.refresh_theme)
     try:
         nav, scroll = v._ui_parts['nav'], v._ui_parts['table']                      # this viewer's (not an old one's)
-        assert 'pda-nav' in nav._classes and 'pda-scroll' in scroll._classes
-        assert theme.LIGHT['alt'] in nav._inner.styleSheet()
-        theme.apply(qapp, 'dark')
-        assert theme.DARK['alt'] in nav._inner.styleSheet()
-        assert theme.DARK['base'] in scroll.qw.styleSheet()
-        assert theme.DARK['muted'] in v.status.qw.text() or theme.DARK['muted'] in v.head_html.qw.text()
+        assert nav._inner.objectName() == 'pdaNav' and scroll.qw.objectName() == 'pdaScroll'
+        assert _bg(nav._inner) == theme.LIGHT['alt'].lower()
+        theme.apply(qapp, 'dark'); qapp.processEvents()
+        assert _bg(nav._inner) == theme.DARK['alt'].lower()                       # what you see, not just a setting
+        assert theme.DARK['base'] in win.styleSheet()
+        assert theme.DARK['muted'] in v.head_html.qw.text()
         assert qapp.palette().window().color().name().lower() == theme.DARK['window'].lower()
         assert v.figC.get_facecolor()[:3] != (1.0, 1.0, 1.0)              # the plots went dark too
-        theme.apply(qapp, 'light')
-        assert theme.LIGHT['alt'] in nav._inner.styleSheet()
+        theme.apply(qapp, 'light'); qapp.processEvents()
+        assert _bg(nav._inner) == theme.LIGHT['alt'].lower()
         assert theme.LIGHT['muted'] in v.head_html.qw.text()
     finally:
         theme.listeners.remove(core.refresh_theme)
-        v.close()
+        v.close(); win.close()
+
+
+def test_theme_switch_is_quick(qapp, pda_csv, light_after):
+    """The stylesheet lives on the windows: a switch re-styles one window's widgets once (an application-wide stylesheet
+    re-styled every widget several times over and took seconds)."""
+    import time
+    import viewer_core as core
+    v = core.start(pda_csv); win = _hosted(qapp, v)
+    try:
+        assert not qapp.styleSheet()
+        t0 = time.perf_counter(); theme.apply(qapp, 'dark'); qapp.processEvents()
+        assert time.perf_counter() - t0 < 1.5
+    finally:
+        v.close(); win.close()
 
 
 def test_primary_buttons_follow_theme(qapp, light_after):
     import qtwidgets as w
-    b = w.Button('Go'); b.add_class('pda-primary')
-    theme.apply(qapp, 'light'); w.refresh_theme()
-    assert theme.LIGHT['btn_off'] in b.qw.styleSheet()
-    theme.apply(qapp, 'dark'); w.refresh_theme()
-    assert theme.DARK['btn_off'] in b.qw.styleSheet()
+    from PyQt6 import QtWidgets
+    b = w.Button('Go'); b.add_class('pda-primary'); b.disabled = True
+    assert b.qw.property('pdaPrimary') is True
+    win = QtWidgets.QWidget(); theme.register_window(win)
+    lay = QtWidgets.QVBoxLayout(win); lay.addWidget(b.qw); win.resize(120, 60); win.show(); qapp.processEvents()
+    for name in ('light', 'dark'):
+        theme.apply(qapp, name); qapp.processEvents()
+        assert _bg(b.qw) == theme.T['btn_off'].lower()                             # disabled accent button, themed
+    win.close()
 
 
 def test_save_figures_in_light_keeps_dark_gui(qapp, pda_csv, tmp_path, light_after):

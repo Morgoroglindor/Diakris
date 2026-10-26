@@ -91,9 +91,15 @@ Supported data (datasources.py; the viewer and the method advisor open them all)
 
 Speed (viewer)
   Peak fills / baselines are drawn as one collection per channel; the cursor line is blitted at once and the spectra follow
-  15 ms later (coalesced while you drag); while zooming / panning with the mouse or the view slider only the traces are redrawn
-  (no minor ticks, labels, peak fills, map), and the full-quality picture returns 0.2 s after you stop.
-  Typical (NeoBn_2, headless): cursor move 160 -> ~8 ms + spectra, full redraw 410 -> ~260 ms, drag step ~140 ms.
+  15 ms later (coalesced while you drag).
+  Zoom / pan with the mouse on the chromatograms: the picture already drawn is stretched towards the new range at once and
+  eased in at screen rate (~0.1 s), with the axis numbers hidden while they do not match; the real drawing happens once, when
+  the wheel / drag has rested 0.14 s, at exactly the y range the preview went to; the map follows 0.15 s later. Touchpads zoom
+  in proportion to the scroll. (PDAApp._pv_* in viewer_core.py, _ImageView.set_preview in qtwidgets.py.)
+  NeoBn_2, 40 wheel notches in 1.2 s: before 41 redraws, 4.9 s CPU, 5 s behind the wheel; now 1 redraw, ~0.35 s CPU, keeps up.
+  Theme switch ~0.95 s (was ~2.9 s): the stylesheet sits on the windows (theme.register_window), not on the application,
+  and widgets carry no stylesheets of their own (object names / roles instead), so Qt re-styles each widget only once.
+  Typical (NeoBn_2, headless): cursor move 160 -> ~8 ms + spectra, full redraw 410 -> ~260 ms.
   The %B guide line / dot / label use the colour of the gradient curve (Gradient tab > "Same colour as the gradient curve").
 
 Reference spectra (viewer, tab "Reference spectra")

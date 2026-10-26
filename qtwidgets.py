@@ -52,18 +52,17 @@ def set_accent(color):
             pass
 
 
-def primary_css(accent=None, padding='4px 10px'):
-    """Stylesheet of a coloured (primary) button in the accent colour, for the current theme."""
-    a = accent or ACCENT; T = theme.T
-    return (f'QPushButton{{background:{a};color:white;border:1px solid {a};border-radius:4px;padding:{padding};}}'
-            f'QPushButton:hover{{background:{QtGui.QColor(a).lighter(118).name()};}}'
-            f'QPushButton:pressed{{background:{QtGui.QColor(a).darker(115).name()};}}'
-            f"QPushButton:disabled{{background:{T['btn_off']};border-color:{T['btn_off']};color:{T['btn_off_text']};}}")
+def style_role(q, name):
+    """Give a Qt widget a role the application stylesheet (theme.stylesheet) styles, e.g. 'pdaPrimary' for a coloured
+    button. Colours then come with the theme: no stylesheet of its own, so a theme switch stays cheap."""
+    q.setProperty(name, True)
+    if q.isVisible():                                      # already styled: apply the new rule now
+        q.style().unpolish(q); q.style().polish(q)
 
 
 def refresh_theme():
-    """Re-apply theme colours to widgets with their own stylesheets and re-render the rich-text labels.
-    Call after every theme change (viewer_core.refresh_theme does)."""
+    """Re-render what draws its own theme colours (rich-text labels, the range sliders). Call after every theme change
+    (viewer_core.refresh_theme does); everything else follows the application stylesheet."""
     for wd in list(_themed):
         try:
             wd._retheme()
@@ -562,6 +561,7 @@ class Box(Widget):
             sa.setSizeAdjustPolicy(QtWidgets.QAbstractScrollArea.SizeAdjustPolicy.AdjustToContents)
             sa.setMaximumHeight(340)
             sa.setWidget(q)
+            sa.setObjectName('pdaScroll'); q.setObjectName('pdaScrollInner')
             self.qw = sa
             self._apply_layout()
         elif name == 'pda-nav':
@@ -574,25 +574,6 @@ class Box(Widget):
                 self._lay.setSpacing(6)
         elif name == 'pda-head':
             q.setObjectName('pdaHead')
-            _accent_users.add(self)
-        _themed.add(self)
-        self._retheme()
-
-    def _retheme(self):
-        T, q = theme.T, self._inner
-        if 'pda-scroll' in self._classes and isinstance(self.qw, QtWidgets.QScrollArea):
-            self.qw.setStyleSheet(f"QScrollArea{{border:1px solid {T['rule']};border-radius:6px;background:{T['base']};}}")
-            q.setStyleSheet(f"background:{T['base']};")
-        elif 'pda-nav' in self._classes:
-            q.setStyleSheet(f"#pdaNav{{background:{T['alt']};border:1px solid {T['rule']};border-radius:6px;}}")
-        elif 'pda-card' in self._classes:
-            q.setStyleSheet(f"#pdaCard{{background:{T['card']};border:1px solid {T['rule']};border-radius:8px;}}")
-        elif 'pda-head' in self._classes:
-            q.setStyleSheet('#pdaHead{background:transparent;}')
-
-    def _restyle(self):                                    # accent colour changed
-        if 'pda-head' in self._classes:
-            self._retheme()
 
 
 class VBox(Box):
@@ -684,12 +665,7 @@ class Output(Widget):
         q.setMaximumHeight(160)
         self._init_qt(q)
         self.layout.display = 'none'
-        _themed.add(self)
-        self._retheme()
-
-    def _retheme(self):
-        if self.qw is not None:
-            self.qw.setStyleSheet(f"color:{theme.T['err']};")
+        q.setObjectName('pdaOutput')                        # error colour: application stylesheet
 
     def clear_output(self, wait=False):
         if self.qw is not None:
@@ -782,25 +758,18 @@ class HTML(Widget):
     def _retheme(self):
         if self.qw is not None:
             self.qw.setText(_qt_html(self._value))
-            if 'pda-h' in self._classes:
-                self._restyle()
 
     def _class_added(self, name):
-        if name == 'pda-h':                                # a section title on a card, with an accent mark
-            _accent_users.add(self)
-            self._restyle()
-
-    def _restyle(self):
-        if self.qw is not None and 'pda-h' in self._classes:
-            # (Qt paints a one-sided border only after a full 'border' declaration)
-            self.qw.setStyleSheet(f"QLabel{{font-size:10.5pt;font-weight:600;color:{theme.T['text']};"
-                                  f"border:0px solid transparent;border-left:3px solid {ACCENT};padding:1px 0 1px 8px;}}")
+        if name == 'pda-h' and self.qw is not None:       # a section title on a card, with an accent mark
+            self.qw.setObjectName('pdaH')
 
     @property
     def value(self): return self._value
 
     @value.setter
     def value(self, v):
+        if v == self._value:                               # unchanged: no new layout (refresh_theme re-renders colours)
+            return
         old, self._value = self._value, v
         if self.qw is not None:
             self.qw.setText(_qt_html(v))
@@ -831,23 +800,8 @@ class Button(Widget):
             self._cb.append(cb)
 
     def _class_added(self, name):
-        if name in ('pda-primary', 'pda-step'):
-            _accent_users.add(self)
-            _themed.add(self)
-            self._restyle()
-
-    def _retheme(self):
-        self._restyle()
-
-    def _restyle(self):
-        if self.qw is None:
-            return
-        css = ''
-        if 'pda-primary' in self._classes:
-            css += primary_css()
-        if 'pda-step' in self._classes:
-            css += 'QPushButton{padding:0px;font-size:14pt;}'
-        self.qw.setStyleSheet(css)
+        if self.qw is not None and name in ('pda-primary', 'pda-step'):
+            style_role(self.qw, {'pda-primary': 'pdaPrimary', 'pda-step': 'pdaStep'}[name])
 
 
 class Checkbox(Widget):
@@ -1110,8 +1064,12 @@ class FloatSlider(_Described):
     min, max, step = _bound('min'), _bound('max'), _bound('step')
 
     def _restyle(self):
-        if self.qw is not None:
-            self._sl.setStyleSheet(_slider_css(self.style.handle_color or ACCENT))
+        if self.qw is None:
+            return
+        c = self.style.handle_color
+        css = _slider_css(c) if c and c.lower() != ACCENT.lower() else ''
+        if css != getattr(self, '_css', ''):               # setting a stylesheet re-styles the widget: only on a change
+            self._css = css; self._sl.setStyleSheet(css)
 
 
 class IntSlider(FloatSlider):
@@ -1480,6 +1438,7 @@ class _ImageView(QtWidgets.QWidget):
     def __init__(self):
         super().__init__()
         self._pm = None
+        self._prev = None                                  # stand-in view while the plot's range changes (set_preview)
         self.handler = None                                # callable(dict) or None
         self._pend = None
         self._timer = QtCore.QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._flush)
@@ -1513,13 +1472,47 @@ class _ImageView(QtWidgets.QWidget):
 
     def minimumSizeHint(self): return QSize(40, 20)
 
+    def set_preview(self, rect=None, src=None, bg='white', blank=()):
+        """Stand-in while the plot's range changes: its plot area `rect` (x, y from the top, width, height as fractions
+        of the picture) shows the part `src` of itself (fractions of that area; it may reach outside it, which shows
+        empty) stretched to fill it. `blank`: more rects (fractions of the picture) painted over, e.g. the axis numbers,
+        which no longer match. Only the picture already drawn is transformed - no plotting - so it can follow the
+        wheel and the mouse at screen rate. None: the picture as drawn."""
+        self._prev = None if rect is None else (rect, src, QtGui.QColor(bg), tuple(blank))
+        self.update()
+
     def paintEvent(self, e):
         if self._pm is None:
             return
         p = QtGui.QPainter(self)
-        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform)
+        # while the view moves (preview) the picture is redrawn every frame: plain scaling is several times cheaper and
+        # looks the same in motion; the real drawing that follows is shown smoothly scaled again
+        p.setRenderHint(QtGui.QPainter.RenderHint.SmoothPixmapTransform, self._prev is None)
         h = self.heightForWidth(self.width())
         p.drawPixmap(QRect(0, 0, self.width(), h), self._pm)
+        if self._prev is not None:
+            self._paint_preview(p, self.width(), h)
+
+    def _paint_preview(self, p, W, H):
+        (rx, ry, rw, rh), (sx, sy, sw, sh), bg, blank = self._prev
+        pw, ph = self._pm.width(), self._pm.height()
+        for bx, by, bw_, bh_ in blank:
+            p.fillRect(QtCore.QRectF(bx * W, by * H, bw_ * W, bh_ * H), bg)
+        A = QtCore.QRectF(rx * pw, ry * ph, rw * pw, rh * ph)                # plot area in the picture
+        T = QtCore.QRectF(rx * W, ry * H, rw * W, rh * H)                    # ... and on screen
+        S = QtCore.QRectF(A.x() + sx * A.width(), A.y() + sy * A.height(), sw * A.width(), sh * A.height())
+        if S.width() <= 0 or S.height() <= 0:
+            return
+        p.save()
+        inner = T.adjusted(1.5, 1.5, -1.5, -1.5)                            # keep the axes frame
+        p.setClipRect(inner)
+        p.fillRect(inner, bg)
+        I = S.intersected(A)                                                # what of the source was drawn
+        if not I.isEmpty():
+            kx, ky = T.width() / S.width(), T.height() / S.height()
+            p.drawPixmap(QtCore.QRectF(T.x() + (I.x() - S.x()) * kx, T.y() + (I.y() - S.y()) * ky,
+                                       I.width() * kx, I.height() * ky), self._pm, I)
+        p.restore()
 
     # ---- mouse -> DOM-like events (the viewer's zoom / pan code was written for these)
     def _flush(self):
@@ -1566,13 +1559,17 @@ class _ImageView(QtWidgets.QWidget):
     def wheelEvent(self, e):
         if self.handler is None:
             e.ignore(); return
-        sign = -1 if e.angleDelta().y() > 0 else 1
+        notches = e.angleDelta().y() / 120.0                # a mouse notch is 120; touchpads send small fractions
+        if not notches:
+            e.accept(); return
+        sign = -1 if notches > 0 else 1
         pend = self._pend
         if pend is not None and pend['type'] == 'wheel' and (1 if pend['deltaY'] > 0 else -1) == sign:
-            pend['steps'] += 1; pend['relativeX'] = e.position().x(); pend['relativeY'] = e.position().y()
+            pend['steps'] += 1; pend['notches'] += notches
+            pend['relativeX'] = e.position().x(); pend['relativeY'] = e.position().y()
         else:
             self._flush()
-            self._pend = self._event('wheel', e, deltaY=float(sign), steps=1)
+            self._pend = self._event('wheel', e, deltaY=float(sign), steps=1, notches=notches)
         self._timer.start(0)
         e.accept()
 
@@ -1593,6 +1590,11 @@ class Image(Widget):
         self._value = v
         if self.qw is not None:
             self.qw.set_png(v)
+
+    def preview(self, rect=None, src=None, bg='white', blank=()):
+        """See _ImageView.set_preview: show part of the drawn picture stretched over the plot area (None: as drawn)."""
+        if self.qw is not None:
+            self.qw.set_preview(rect, src, bg, blank)
 
     def set_mouse_handler(self, fn):
         """Receive 'mousedown', 'mousemove', 'mouseup', 'mouseleave', 'dblclick' and 'wheel' events (None = off)."""

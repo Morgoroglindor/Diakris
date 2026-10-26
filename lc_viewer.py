@@ -68,6 +68,7 @@ class LoadThread(QtCore.QThread):
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, path):
         super().__init__()
+        theme.register_window(self)                             # styled before it fills up: the first pass is cheap
         self.setAcceptDrops(True)
         self.setMinimumWidth(900)
         if not theme.restore_geometry(self, 'viewer'):

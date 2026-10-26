@@ -5,8 +5,9 @@ theme.py - light / dark look shared by the LC viewer and the method advisor.
     theme.set('dark')  switch; theme.listeners are called by theme.apply() afterwards
     theme.make_app()   QApplication with the saved theme (Light, Dark or Follow system)
 
-The look is Qt's Fusion style with a complete palette and one application stylesheet (stylesheet()) built from T, so
-every control - buttons, fields, drop-downs, tabs, scroll bars, menus, tables - follows the theme. The small arrow and
+The look is Qt's Fusion style with a complete palette and one stylesheet (stylesheet()) built from T, set on each
+top-level window (register_window), so every control - buttons, fields, drop-downs, tabs, scroll bars, menus, tables -
+follows the theme. The small arrow and
 check-mark images the stylesheet needs are drawn at start-up (no image files ship with the program).
 The choice is kept per user (QSettings: the registry on Windows).
 """
@@ -36,6 +37,7 @@ DARK = dict(name='dark', window='#131417', card='#1B1C21', base='#111215', alt='
 
 T = dict(LIGHT)
 listeners = []                                             # callables run after a theme change
+_windows = []                                              # top-level windows that carry the stylesheet (weak refs)
 current_accent = '#8C2155'                                 # the viewer's accent colour (Display tab), used by the stylesheet
 
 
@@ -172,8 +174,8 @@ def stylesheet(accent=None):
     from PyQt6.QtGui import QColor
     a = accent or current_accent
     A = _assets(a)
-    a_hover = QColor(a).lighter(118).name()
-    t = dict(T, a=a, a_hover=a_hover, **{f'img_{k}': v for k, v in A.items()})
+    a_hover, a_dark = QColor(a).lighter(118).name(), QColor(a).darker(115).name()
+    t = dict(T, a=a, a_hover=a_hover, a_dark=a_dark, **{f'img_{k}': v for k, v in A.items()})
     return """
 QMainWindow, QDialog {{ background: {window}; }}
 QToolTip {{ background: {tip}; color: {text}; border: 1px solid {border}; padding: 5px 7px; border-radius: 4px; }}
@@ -275,6 +277,26 @@ QPlainTextEdit, QTextEdit {{ background: {base}; color: {text}; border: 1px soli
 QGroupBox {{ border: 1px solid {rule}; border-radius: 6px; margin-top: 16px; padding: 8px 6px 6px 6px; }}
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; color: {muted};
               font-weight: 600; }}
+/* the viewer's own pieces (qtwidgets gives them these object names / roles) */
+QWidget#pdaCard {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; }}
+QWidget#pdaNav {{ background: {alt}; border: 1px solid {rule}; border-radius: 6px; }}
+QScrollArea#pdaScroll {{ background: {base}; border: 1px solid {rule}; border-radius: 6px; }}
+QWidget#pdaScrollInner {{ background: {base}; }}
+QPlainTextEdit#pdaOutput {{ color: {err}; }}
+QLabel#pdaH {{ font-size: 10.5pt; font-weight: 600; color: {text}; border: 0px solid transparent;
+              border-left: 3px solid {a}; padding: 1px 0 1px 8px; }}
+QPushButton[pdaPrimary="true"] {{ background: {a}; color: white; border: 1px solid {a}; }}
+QPushButton[pdaPrimary="true"]:hover {{ background: {a_hover}; border-color: {a_hover}; }}
+QPushButton[pdaPrimary="true"]:pressed {{ background: {a_dark}; border-color: {a_dark}; }}
+QPushButton[pdaPrimary="true"]:disabled {{ background: {btn_off}; border-color: {btn_off}; color: {btn_off_text}; }}
+QPushButton[pdaStep="true"] {{ padding: 0px; font-size: 14pt; }}
+QSlider {{ min-height: 20px; }}
+QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
+QSlider::sub-page:horizontal {{ background: {a}; border-radius: 2px; }}
+QSlider::handle:horizontal {{ background: {a}; width: 12px; height: 12px; margin: -6px 0; border-radius: 8px;
+              border: 2px solid {card}; }}
+QSlider::handle:horizontal:hover {{ background: {a_hover}; }}
+QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {disabled}; }}
 QSplitter::handle {{ background: {window}; }}
 QSplitter::handle:hover {{ background: {a}; }}
 QSplitter::handle:horizontal {{ width: 5px; }}
@@ -301,7 +323,7 @@ def apply(app, pref=None, accent=None, notify=True):
         _set_scheme(app, pref)
         set(resolve(pref, app))
         app.setPalette(palette())
-        app.setStyleSheet(stylesheet())
+        _restyle_windows()
         if notify:
             for fn in list(listeners):
                 try:
@@ -310,6 +332,27 @@ def apply(app, pref=None, accent=None, notify=True):
                     pass
     finally:
         _applying = False
+
+
+def register_window(window):
+    """Style a top-level window (and everything in it: its menus, drop-down lists and dialogs) with the stylesheet.
+    The stylesheet sits on each window, not on the application: replacing an application-wide stylesheet makes Qt
+    re-style every widget several times over (~1.5 s for the viewer), a window's own takes a fraction of that."""
+    import weakref
+    _windows.append(weakref.ref(window))
+    window.setStyleSheet(stylesheet())
+
+
+def _restyle_windows():
+    css = stylesheet()
+    for ref in list(_windows):
+        win = ref()
+        if win is None:
+            _windows.remove(ref); continue
+        try:
+            win.setStyleSheet(css)
+        except RuntimeError:                               # deleted on the Qt side
+            _windows.remove(ref)
 
 
 def set_accent(color):
@@ -323,7 +366,7 @@ def set_accent(color):
     app = QApplication.instance()
     if app is not None and not _applying:
         app.setPalette(palette())
-        app.setStyleSheet(stylesheet())
+        _restyle_windows()
 
 
 def _set_scheme(app, pref):
