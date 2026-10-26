@@ -31,7 +31,8 @@ HELP_HTML = f"""
 <p>Reads Shimadzu LabSolutions <code>.lcd</code> files (PDA and LC-MS 2020) directly, plus Agilent, Waters, ANDI, mzML and ASCII data (see Open below).</p>
 <ul>
 <li><b>Open</b>: <i>Ctrl+O</i>, the <i>Explorer…</i> / <i>Open file…</i> buttons (top right), or drag a file or folder onto the window. Supported: Shimadzu .lcd, Agilent .D folders (and .dx), Waters .raw folders, ANDI/netCDF .cdf, mzML, CSV/TXT tables; Thermo .raw and Bruker .d through ProteoWizard msconvert / ThermoRawFileParser when installed (<i>File &gt; Open Agilent .D / Waters .raw folder…</i> for folders).
-    The ‹ › buttons open the previous / next file of the same folder.</li>
+    The ‹ › buttons (or <i>Ctrl+PgUp / Ctrl+PgDn</i>) open the previous / next file of the same folder; <i>File &gt; Open recent</i> lists the last files.</li>
+<li><b>Time cursor</b>: <i>Ctrl+← / Ctrl+→</i> step it (menu <i>Navigate</i>), or click on a chromatogram.</li>
 <li><b>Chromatogram</b>: pick wavelength, band width and an optional reference band in the <i>Channel</i> tab; <i>Add channel</i> keeps a trace.</li>
 <li><b>UV-vis spectrum</b>: follows the time cursor. Mouse on the plot: wheel = zoom, drag = pan, double-click = reset.</li>
 <li><b>Peaks</b> are integrated automatically (tab <i>Peak detection</i>) or in <i>Manual windows</i>.</li>
@@ -67,8 +68,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def __init__(self, path):
         super().__init__()
         self.setAcceptDrops(True)
-        self.resize(1400, 920)
         self.setMinimumWidth(900)
+        if not theme.restore_geometry(self, 'viewer'):
+            self.resize(1400, 920)
         self.setWindowTitle(APP_NAME)
         self.scroll = QtWidgets.QScrollArea()
         self.scroll.setWidgetResizable(True)
@@ -87,10 +89,21 @@ class MainWindow(QtWidgets.QMainWindow):
         a.triggered.connect(lambda: core.app.native_open())
         a = m.addAction('Open Agilent .D / Waters .&raw folder…'); a.setShortcut('Ctrl+Shift+O')
         a.triggered.connect(self.open_folder)
+        self.recent_menu = m.addMenu('Open &recent')
+        self.recent_menu.aboutToShow.connect(self._fill_recent)
         a = m.addAction('&Export CSV'); a.setShortcut('Ctrl+E')
         a.triggered.connect(lambda: core.app.export())
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
+        nm = self.menuBar().addMenu('&Navigate')                # in a text field these keys keep their usual meaning
+        for label, key, fn in (('Previous time point', 'Ctrl+Left', lambda: core.app.btn_b1.qw.click()),
+                               ('Next time point', 'Ctrl+Right', lambda: core.app.btn_f1.qw.click()),
+                               (None, None, None),
+                               ('Previous file in the folder', 'Ctrl+PgUp', lambda: core.app.neighbour_file(-1)),
+                               ('Next file in the folder', 'Ctrl+PgDown', lambda: core.app.neighbour_file(1))):
+            if label is None:
+                nm.addSeparator(); continue
+            a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(fn)
         vm = self.menuBar().addMenu('&View')
         theme.add_menu(self, vm)
         a = vm.addAction('Save figures in the dark theme too'); a.setCheckable(True)
@@ -168,6 +181,25 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _opened(self, source):
         self.setWindowTitle(f'{os.path.basename(source.path.rstrip("/" + os.sep))} - {APP_NAME}')
+        add_recent(source.path)
+
+    def _fill_recent(self):
+        self.recent_menu.clear()
+        paths = [p for p in recent_files() if os.path.exists(p)]
+        for i, p in enumerate(paths):
+            a = self.recent_menu.addAction(f'&{i + 1}  {os.path.basename(p.rstrip("/" + os.sep))}')
+            a.setToolTip(p); a.setStatusTip(p)
+            a.triggered.connect(lambda _c=False, p=p: core.app.open_file(p, keep=core.app.fb_keep.value))
+        if not paths:
+            self.recent_menu.addAction('(none yet)').setEnabled(False)
+        else:
+            self.recent_menu.addSeparator()
+            self.recent_menu.addAction('Clear the list').triggered.connect(lambda: theme.settings().remove('recent'))
+        self.recent_menu.setToolTipsVisible(True)
+
+    def closeEvent(self, e):
+        theme.save_geometry(self, 'viewer')
+        super().closeEvent(e)
 
     def open_folder(self):
         p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open an Agilent .D or Waters .raw folder', core.app._fb_folder)
@@ -187,6 +219,22 @@ class MainWindow(QtWidgets.QMainWindow):
             if datasources.is_data_path(p):
                 core.app.open_file(p, keep=core.app.fb_keep.value)
                 break
+
+
+RECENT_MAX = 8
+
+
+def recent_files():
+    """Most recently opened data files / folders, newest first."""
+    v = theme.settings().value('recent', [])
+    return [v] if isinstance(v, str) else list(v or [])
+
+
+def add_recent(path):
+    path = os.path.abspath(path)
+    key = os.path.normcase(path)
+    lst = [path] + [p for p in recent_files() if os.path.normcase(p) != key]
+    theme.settings().setValue('recent', lst[:RECENT_MAX])
 
 
 def pick_file(parent=None, start_dir=''):
@@ -209,7 +257,8 @@ def main(argv=None):
     app = make_app(argv)
     path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)
     if path is None:
-        path = pick_file()
+        last = next(iter(recent_files()), '')
+        path = pick_file(start_dir=os.path.dirname(last) if last else '')
         if not path:
             return 0
     win = MainWindow(os.path.abspath(path))

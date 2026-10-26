@@ -8,6 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 os.environ.setdefault('QT_QPA_PLATFORM', 'offscreen')
 os.environ['APPDATA'] = tempfile.mkdtemp(prefix='lcv_test_appdata_')
+os.environ['LCV_SETTINGS_FILE'] = os.path.join(os.environ['APPDATA'], 'settings.ini')   # not the registry
 
 import numpy as np
 import pytest

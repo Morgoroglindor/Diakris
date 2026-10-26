@@ -51,8 +51,18 @@ def set_accent(color):
             pass
 
 
+def primary_css(accent=None, padding='4px 10px'):
+    """Stylesheet of a coloured (primary) button in the accent colour, for the current theme."""
+    a = accent or ACCENT; T = theme.T
+    return (f'QPushButton{{background:{a};color:white;border:1px solid {a};border-radius:4px;padding:{padding};}}'
+            f'QPushButton:hover{{background:{QtGui.QColor(a).lighter(118).name()};}}'
+            f'QPushButton:pressed{{background:{QtGui.QColor(a).darker(115).name()};}}'
+            f"QPushButton:disabled{{background:{T['btn_off']};border-color:{T['btn_off']};color:{T['btn_off_text']};}}")
+
+
 def refresh_theme():
-    """Re-apply theme colours to widgets with their own stylesheets and re-render the rich-text labels."""
+    """Re-apply theme colours to widgets with their own stylesheets and re-render the rich-text labels.
+    Call after every theme change (viewer_core.refresh_theme does)."""
     for wd in list(_themed):
         try:
             wd._retheme()
@@ -778,16 +788,18 @@ class Button(Widget):
     def _class_added(self, name):
         if name in ('pda-primary', 'pda-step'):
             _accent_users.add(self)
+            _themed.add(self)
             self._restyle()
+
+    def _retheme(self):
+        self._restyle()
 
     def _restyle(self):
         if self.qw is None:
             return
         css = ''
         if 'pda-primary' in self._classes:
-            css += (f'QPushButton{{background:{ACCENT};color:white;border:1px solid {ACCENT};border-radius:4px;'
-                    f'padding:4px 10px;}}QPushButton:hover{{background:{QtGui.QColor(ACCENT).lighter(125).name()};}}'
-                    f'QPushButton:disabled{{background:#BDBDBD;border-color:#BDBDBD;}}')
+            css += primary_css()
         if 'pda-step' in self._classes:
             css += 'QPushButton{padding:0px;font-size:14pt;}'
         self.qw.setStyleSheet(css)

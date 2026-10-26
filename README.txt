@@ -43,7 +43,11 @@ Code from a newer notebook: viewer_core.py is edited directly now, so it is no l
   you want by hand. It stops (writes nothing) when a patch no longer matches the notebook, and will not overwrite an existing
   file without --force. The generated file uses the old module-level data globals, not Dataset.
 
-Dark mode: View > Theme (light / dark / follow system) in both programs; theme.py holds the colours.
+Dark mode: View > Theme (light / dark / follow system) in both programs; theme.py holds the colours. Switching while the
+  program runs recolours everything (qtwidgets.refresh_theme), and on Windows the title bar follows the chosen theme (Qt 6.8+).
+Window: size / position are remembered per program; File > Open recent (last 8 files); Navigate menu: Ctrl+Left / Ctrl+Right
+  move the time cursor, Ctrl+PgUp / Ctrl+PgDn open the previous / next file of the folder. These settings live in the registry
+  (HKCU\Software\LCViewer); LCV_SETTINGS_FILE=file.ini moves them to a file (the tests do this).
 The saved style (pda_style.json) lives in %APPDATA%\LCViewer, so installing under Program Files works.
 
 MS baseline and mouse zoom (viewer)

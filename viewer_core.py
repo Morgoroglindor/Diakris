@@ -910,7 +910,7 @@ class PDAApp:
         channel = page(cols(
             [row(self.wl_s, self.wl_t), row(self.bw),
              row(self.ref_on, self.ref_wl, w.Label('nm, width'), self.ref_bw, w.Label('nm')),
-             note('The black “live” trace follows these controls. Add channel keeps it, together with the '
+             note('The “live” trace (black, white on the dark theme) follows these controls. Add channel keeps it, together with the '
                   'baseline and peak settings, as a coloured trace.')],
             [row(self.btn_addch, self.btn_rmch, self.btn_clrch), self.chsel,
              row(self.show_live, self.labels, w.Label('Display'), self.mode)]))
@@ -1481,8 +1481,11 @@ class PDAApp:
         sec = lambda s: w.HTML(f"<div class='pda-section'>{s}</div>")
         self.img_spec.layout.width = '100%'
         axl = lambda s: w.Label(s, layout=w.Layout(width='62px'))
+        # the Y row wraps (Auto Y / Reset under the slider) in narrow windows rather than widening the spectrum column:
+        # a wider column would shrink the chromatogram next to it, and the two plots would no longer be the same height
         axes_box = w.VBox([w.HBox([axl('λ range'), self.sp_x], layout=w.Layout(align_items='center')),
-                           w.HBox([axl('Y range'), self.sp_y, self.sp_yauto, self.sp_reset], layout=w.Layout(align_items='center'))],
+                           w.HBox([axl('Y range'), self.sp_y, self.sp_yauto, self.sp_reset],
+                                  layout=w.Layout(align_items='center', flex_flow='row wrap'))],
                           layout=w.Layout(padding='0 4px'))
         speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
         table = w.VBox([self.table_box]); table.add_class('pda-scroll')
@@ -3216,6 +3219,7 @@ class PDAApp:
 def refresh_theme():
     """Re-apply the style after theme.set(...) (plot colours follow the light / dark theme) and redraw."""
     apply_style(STYLE)
+    w.refresh_theme()                                       # panels, sliders and labels with their own colours
     if app is not None and app._root is not None:
         app.restyle()
 

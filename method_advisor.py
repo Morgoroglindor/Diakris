@@ -96,7 +96,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         self.setWindowTitle('Method advisor')
-        self.resize(1450, 900)
+        if not theme.restore_geometry(self, 'advisor'):
+            self.resize(1450, 900)
         self.runs, self.cur = [], -1
         self.fit = self.eff = self.opt = self.sets = None
         self._lock = False
@@ -131,9 +132,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         row = QtWidgets.QHBoxLayout()
         self.btn_adv = QtWidgets.QPushButton('Advise (rules of thumb)'); self.btn_opt = QtWidgets.QPushButton('Optimise (model)')
         for b in (self.btn_adv, self.btn_opt):
-            b.setStyleSheet(f'QPushButton{{background:{ACCENT};color:white;border-radius:4px;padding:6px 12px;}}'
-                            'QPushButton:disabled{background:#BDBDBD;}')
             row.addWidget(b)
+        self._style_buttons()
         self.btn_adv.clicked.connect(self.advise); self.btn_opt.clicked.connect(self.optimise)
         lv.addLayout(row)
         split.addWidget(left)
@@ -431,7 +431,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
                     x.setFlags(Qt.ItemFlag.ItemIsEnabled); x.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     t.setItem(i, c, x)
                     if c == 5 and v == v and v < 1.5:
-                        x.setForeground(QtGui.QColor('#B3261E'))
+                        x.setForeground(QtGui.QColor(theme.T['err']))
         self._lock = False
 
     def _peak_toggled(self, item):
@@ -570,9 +570,22 @@ class AdvisorWindow(QtWidgets.QMainWindow):
                 fh.writelines(f'{a:g},{b:g},{c:g}\n' for a, b, c in rows)
             self.status.showMessage(f'Saved {p}')
 
+    def closeEvent(self, e):
+        theme.save_geometry(self, 'advisor')
+        super().closeEvent(e)
+
+    def _style_buttons(self):
+        import qtwidgets
+        css = qtwidgets.primary_css(ACCENT, padding='6px 12px')
+        for b in (self.btn_adv, self.btn_opt):
+            b.setStyleSheet(css)
+
     def _theme_changed(self):
+        self._style_buttons()
         if self._advice_html: self.advice.setHtml(_th(self._advice_html))
         if self._method_html: self.method_txt.setHtml(_th(self._method_html))
+        if 0 <= self.cur < len(self.runs):
+            self._show_peaks()                                 # the low-Rs values are coloured for the theme
         self._redraw()
 
     # ------------------------------------------------------------------------------------------------ plot
@@ -591,14 +604,14 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             ps = sorted(r.peaks, key=lambda p: p['rt'])
             for p in ps:
                 ok = p.get('use', True)
-                ax.plot(p['rt'], np.interp(p['rt'], r.t, r.y), 'v', color=ACCENT if ok else '#BBBBBB', ms=5)
+                ax.plot(p['rt'], np.interp(p['rt'], r.t, r.y), 'v', color=theme.T['accent_fg'] if ok else theme.T['disabled'], ms=5)
                 if ok: ax.annotate(f"{p['rt']:.2f}", (p['rt'], np.interp(p['rt'], r.t, r.y)), xytext=(0, 5), textcoords='offset points',
-                                   ha='center', fontsize=7, color=ACCENT)
+                                   ha='center', fontsize=7, color=theme.T['accent_fg'])
             ax.margins(y=0.15); ax.set_xlim(r.t[0], r.t[-1]); ax.set_ylabel('signal'); ax.set_xlabel('time (min)')
             ax.set_title(f'{r.name}: observed, with the gradient entered for this run (dashed, %B at the column inlet)', fontsize=9)
             gb = ax.twinx(); sy = self.system(); tD = sy.dwell_volume / r.flow
-            tt = np.linspace(r.t[0], r.t[-1], 400); gb.plot(tt, 100 * r.program(tt - tD), '--', color='#2E7D32', lw=1.1)
-            gb.set_ylim(0, 105); gb.set_ylabel('%B', color='#2E7D32')
+            tt = np.linspace(r.t[0], r.t[-1], 400); gb.plot(tt, 100 * r.program(tt - tD), '--', color=theme.T['grad'], lw=1.1)
+            gb.set_ylim(0, 105); gb.set_ylabel('%B', color=theme.T['grad'])
         else:
             ax.text(0.5, 0.5, 'Add a chromatogram (File > Add, or drag a CSV / .lcd here)', ha='center', va='center', transform=ax.transAxes, color='#888')
         ax2.set_xlabel('time (min)'); ax2.set_ylabel('predicted (relative)')
@@ -619,11 +632,11 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             if self.opt:
                 po = self.opt['pred']; x2, y2 = trace(po, self.opt['flow'])
                 ymax = max(ymax, y2.max())
-                ax2.fill_between(x2, y2, color=ACCENT, alpha=0.35, lw=0)
-                ax2.plot(x2, y2, color=ACCENT, lw=1.1, label=f'suggested: Rs min {po["rs_min"]:.2f}, last peak {po["tR"].max():.1f} min')
+                ax2.fill_between(x2, y2, color=theme.T['accent_fg'], alpha=0.35, lw=0)
+                ax2.plot(x2, y2, color=theme.T['accent_fg'], lw=1.1, label=f'suggested: Rs min {po["rs_min"]:.2f}, last peak {po["tR"].max():.1f} min')
                 gb = ax2.twinx(); g = self.opt['program']; tD = po['tD']
-                tt = np.linspace(0, x2[-1], 400); gb.plot(tt, 100 * g(tt - tD), '--', color='#2E7D32', lw=1.1)
-                gb.set_ylim(0, 105); gb.set_ylabel('%B (suggested)', color='#2E7D32')
+                tt = np.linspace(0, x2[-1], 400); gb.plot(tt, 100 * g(tt - tD), '--', color=theme.T['grad'], lw=1.1)
+                gb.set_ylim(0, 105); gb.set_ylabel('%B (suggested)', color=theme.T['grad'])
             ax2.set_ylim(0, ymax * 1.5); ax2.legend(fontsize=8, loc='upper left', frameon=False)
             ax2.set_title('Model prediction (gaussian peaks, areas from run 1)', fontsize=9)
         else:
