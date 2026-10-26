@@ -20,7 +20,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image as PILImage
 from lcd_reader import LCDFile
 from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER, KIND_NAMES
-from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline
+from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline
 
 # folder of the program (next to the .exe when frozen): where pda_style.json lives
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
@@ -185,6 +185,13 @@ def draw_gradient(ax, v0, v1, file_grad, ms=False):
 # Stored in STYLE['refs'] (name, wavelengths, absorbances, colour, line style, ...) so they travel with the saved style.
 REF_OPTS = dict(scale=True, lo=220.0, hi=700.0, sim=True)
 REF_COLORS = ['#d62728', '#1f77b4', '#9467bd', '#ff7f0e', '#17becf', '#8c564b']
+
+# ------------------------------------------------------------------------------------------------ comparison runs
+# Other data files drawn over the chromatograms of the open one (tab 'Compare runs'). Module level, so they stay when
+# another file is opened. Each: dict(ds (Dataset), name, color, ls, lw, shift (min), factor, on, cache).
+COMPARE = []
+CMP_OPTS = dict(pda=True, ms=True)
+CMP_COLORS = ['#D55E00', '#0072B2', '#009E73', '#CC79A7', '#E69F00', '#56B4E9', '#882255', '#999933']
 
 
 def _clean_refs(v):
@@ -960,6 +967,7 @@ class PDAApp:
             names.append('MS')
         pages.append(self._grad_page(page, row, note)); names.append('Gradient (%B)')
         pages.append(self._ref_page(page, row, note)); names.append('Reference spectra')
+        pages.append(self._cmp_page(page, row, note)); names.append('Compare runs')
         # display style
         sub = lambda s: w.HTML(f"<div class='pda-sub'>{s}</div>")
         def swatches(ws):
@@ -1233,6 +1241,228 @@ class PDAApp:
 
     # ---- reference spectra: tab 'Reference spectra'
     _RF_WIDGETS = (('rf_scale', 'scale'), ('rf_lo', 'lo'), ('rf_hi', 'hi'), ('rf_sim', 'sim'))
+
+    # ---- compare other runs: their chromatograms over this file's (tab 'Compare runs')
+    def _cmp_pda_traces(self):
+        """(run, time, chromatogram) of each shown comparison run at the live channel: its wavelength, band, reference
+        band and baseline correction, so the runs are treated exactly like this file's live trace."""
+        if not COMPARE or not CMP_OPTS['pda']:
+            return []
+        c = self.live_channel(); key = ('pda',) + tuple(sorted(c.items()))
+        out = []
+        for run in COMPARE:
+            if not run['on']:
+                continue
+            ds = run['ds']; y = run['cache'].get(key)
+            if y is None:
+                if not (float(ds.wl[0]) - 2 <= c['center'] <= float(ds.wl[-1]) + 2):
+                    y = False                                # this wavelength is outside that detector's range
+                else:
+                    y = extract_chromatogram(ds.wl, ds.A, c['center'], c['bw'], c.get('ref'), c.get('ref_bw'))
+                    if c['bl_method'] != 'none':
+                        y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'])[0]
+                if len(run['cache']) > 24:
+                    run['cache'].clear()
+                run['cache'][key] = y
+            if y is not False:
+                out.append((run, ds.t + run['shift'], y * run['factor']))
+        return out
+
+    def _cmp_pda_lines(self, mode, span):
+        """The comparison runs on the PDA chromatogram, scaled as the channels are (normalize / stack)."""
+        out = []
+        for k, (run, t2, y2) in enumerate(self._cmp_pda_traces()):
+            s = 1.0 / (float(np.abs(y2).max()) or 1.0) if mode == 'normalize' else 1.0
+            o = (len(self.res) + k) * 1.1 * span if mode == 'stack' else 0.0
+            out.append((run, t2, y2 * s + o))
+        return out
+
+    def _cmp_ms_traces(self):
+        """(run, label, time, intensity) for the MS traces of the comparison runs: same event, TIC / EIC m/z and MS
+        baseline as this file."""
+        if not COMPARE or not CMP_OPTS['ms'] or not self.ms_ok:
+            return []
+        eics = tuple(self.eic_values())
+        key = ('ms', self.ev.value, self.tic_on.value, eics, self.eic_tol.value, self.ms_blm.value, self.ms_lam.value,
+               self.ms_p.value, self.ms_breaks.value)
+        out = []
+        for run in COMPARE:
+            src = run['ds'].source
+            if not run['on'] or not getattr(src, 'has_ms', False) or not src.events:
+                continue
+            items = run['cache'].get(key)
+            if items is None:
+                e = self.ev.value if self.ev.value in src.events else sorted(src.events)[0]
+                sel = src.events[e]; tm = src.t_min[sel]; tic = src.tic[sel].astype(float)
+                raw = ([('TIC', tic)] if self.tic_on.value else []) + [(f'm/z {mz:g}', src.eic(e, mz, self.eic_tol.value)[1])
+                                                                      for mz in eics]
+                mode = self.ms_blm.value; txt = (self.ms_breaks.value or '').strip().lower()
+                brk = ([] if txt in ('none', 'no', '-') else sorted(float(x) for x in re.findall(r'[-+]?\d+\.?\d*', txt))
+                       if txt else find_steps(tm, tic)) if mode == 'seg' else []
+                items = []
+                for label, y in raw:
+                    y = np.asarray(y, float)
+                    if mode != 'none' and len(y) > 8 and y.max() > 0:
+                        y = y - segmented_baseline(tm, y, brk, 10 ** self.ms_lam.value, self.ms_p.value)
+                    items.append((label, tm, y))
+                if len(run['cache']) > 24:
+                    run['cache'].clear()
+                run['cache'][key] = items
+            out += [(run, label, tm + run['shift'], y * run['factor']) for label, tm, y in items]
+        return out
+
+    def _cmp_ms_lines(self, norm, cs):
+        return [(run, label, t2, y2 / (float(y2.max()) or 1.0) if norm else y2 / cs)
+                for run, label, t2, y2 in self._cmp_ms_traces()]
+
+    def _cmp_page(self, page, row, note):
+        px = lambda v: w.Layout(width=f'{v}px')
+        D = lambda d, dw=110: dict(description=d, style={'description_width': f'{dw}px'})
+        sub = lambda s: w.HTML(f"<div class='pda-sub'>{s}</div>")
+        self._clock = True
+        self.cm_add = w.Button(description='Add data file…', tooltip='Another run to draw over the chromatograms of this one',
+                               layout=px(140))
+        self.cm_add.add_class('pda-primary')
+        self.cm_dir = w.Button(description='… a .D / .raw folder', layout=px(160))
+        self.cm_pda = w.Checkbox(CMP_OPTS['pda'], description='Show on the PDA chromatogram', indent=False, layout=px(250))
+        self.cm_ms = w.Checkbox(CMP_OPTS['ms'], description='Show on the MS chromatograms', indent=False, layout=px(250))
+        self.cm_ms.disabled = not self.ms_ok
+        self.cm_list = w.Select(options=[], rows=6, layout=w.Layout(width='100%'))
+        self.cm_del = w.Button(description='Remove', layout=px(90)); self.cm_clear = w.Button(description='Clear all', layout=px(90))
+        self.cm_on = w.Checkbox(True, description='Show this run', indent=False, layout=px(200))
+        self.cm_name = w.Text(value='', continuous_update=False, layout=px(330), **D('Name'))
+        self.cm_color = w.ColorPicker(concise=False, layout=px(250), **D('Colour'))
+        self.cm_ls = w.Dropdown(options=[('solid', '-'), ('dashed', '--'), ('dotted', ':'), ('dash-dot', '-.')], value='-',
+                                layout=px(250), **D('Line style'))
+        self.cm_lw = w.BoundedFloatText(value=1.0, min=0.2, max=6, step=0.1, layout=px(250), **D('Line width ×'))
+        self.cm_shift = w.BoundedFloatText(value=0.0, min=-60, max=60, step=0.01, layout=px(250), **D('Time shift (min)'))
+        self.cm_shift.tooltip = 'Moves this run along the time axis (e.g. to line up retention times)'
+        self.cm_factor = w.BoundedFloatText(value=1.0, min=0.001, max=1000, step=0.1, layout=px(250), **D('Scale ×'))
+        self.cm_factor.tooltip = 'Multiplies the intensities of this run (overlay mode; Normalize scales every trace to 1)'
+        self.cm_info = w.HTML()
+        S = self._safe
+        self.cm_list.observe(S(lambda ch: None if self._clock else self._push_cmp()), 'value')
+        for a, k in (('cm_on', 'on'), ('cm_name', 'name'), ('cm_color', 'color'), ('cm_ls', 'ls'), ('cm_lw', 'lw'),
+                     ('cm_shift', 'shift'), ('cm_factor', 'factor')):
+            getattr(self, a).observe(S(lambda ch, k=k: self._on_cm_edit(k, ch)), 'value')
+        for a, k in (('cm_pda', 'pda'), ('cm_ms', 'ms')):
+            getattr(self, a).observe(S(lambda ch, k=k: (CMP_OPTS.__setitem__(k, bool(ch['new'])), self._cmp_redraw())), 'value')
+        for b, fn in ((self.cm_add, self._cm_add), (self.cm_dir, lambda: self._cm_add(True)),
+                      (self.cm_del, self._cm_remove), (self.cm_clear, self._cm_clear)):
+            b.on_click(S(lambda _b, fn=fn: fn()))
+        self._clock = False
+        self._push_cmp()
+        return page(row(self.cm_add, self.cm_dir, self.cm_pda, self.cm_ms),
+                    w.HBox([w.VBox([sub('Runs'), self.cm_list, row(self.cm_del, self.cm_clear)],
+                                   layout=w.Layout(width='49%', min_width='400px')),
+                            w.VBox([sub('Selected run'), self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw,
+                                    self.cm_shift, self.cm_factor], layout=w.Layout(width='49%', min_width='400px'))],
+                           layout=w.Layout(align_items='flex-start', flex_flow='row wrap', justify_content='space-between')),
+                    self.cm_info,
+                    note('Other runs are drawn over the chromatograms of this file. On the PDA chromatogram each run is taken at the '
+                         'live channel (wavelength - also the slider left of the chromatogram -, band width, reference band and '
+                         'baseline), on the MS chromatograms with the same event, TIC / EIC m/z and MS baseline: change them and '
+                         'the runs follow. Normalize and Stack (Channel tab) apply to them too. The runs stay when you open '
+                         'another file, and are part of saved figures.'))
+
+    def _cmp_sel(self):
+        v = self.cm_list.value
+        return v if isinstance(v, int) and 0 <= v < len(COMPARE) else None
+
+    def _push_cmp(self, keep=None):
+        """COMPARE -> the tab's widgets (no redraw)."""
+        self._clock = True
+        try:
+            self.cm_list.options = [(f"{r['name']}" + ('' if r['on'] else '  (hidden)'), i) for i, r in enumerate(COMPARE)]
+            i = keep if keep is not None else self._cmp_sel()
+            if i is None and COMPARE:
+                i = 0
+            self.cm_list.value = i if i is not None and i < len(COMPARE) else None
+            r = COMPARE[i] if i is not None and i < len(COMPARE) else None
+            for wd in (self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw, self.cm_shift, self.cm_factor, self.cm_del):
+                wd.disabled = r is None
+            self.cm_clear.disabled = not COMPARE
+            if r is not None:
+                self.cm_on.value, self.cm_name.value, self.cm_color.value = r['on'], r['name'], r['color']
+                self.cm_ls.value, self.cm_lw.value = r['ls'], r['lw']
+                self.cm_shift.value, self.cm_factor.value = r['shift'], r['factor']
+                ds = r['ds']; src = ds.source
+                ms = f"MS: {len(src.events)} event(s)" if getattr(src, 'has_ms', False) and src.events else 'no MS data'
+                pda = (f"{len(ds.t)} spectra, {ds.wl[0]:.0f}–{ds.wl[-1]:.0f} nm" if len(ds.wl) > 2 else 'single trace')
+                c = self.wl_s.value
+                warn = ('' if ds.wl[0] - 2 <= c <= ds.wl[-1] + 2 else
+                        f" <span class='pda-err'>{c:.0f} nm is outside this run's range: not shown on the PDA chromatogram.</span>")
+                self.cm_info.value = (f"<div class='pda-note'>{html.escape(src.path)}<br>{ds.t[0]:.1f}–{ds.t[-1]:.1f} min, "
+                                      f"{pda}, {ms}.{warn}</div>")
+            else:
+                self.cm_info.value = "<div class='pda-note'>No runs yet: <i>Add data file…</i> to compare another run.</div>"
+        finally:
+            self._clock = False
+
+    def _cmp_redraw(self):
+        self.draw_main()
+        if self.ms_ok:
+            self.draw_ms_chrom()
+        self.update_status(); self._export_preview()
+
+    def _cm_add(self, folder=False):
+        from PyQt6.QtWidgets import QApplication, QFileDialog
+        parent = QApplication.activeWindow(); start = os.path.dirname(os.path.abspath(self.ds.source.path))
+        if folder:
+            paths = [QFileDialog.getExistingDirectory(parent, 'Agilent .D or Waters .raw folder to compare', start)]
+        else:
+            paths = QFileDialog.getOpenFileNames(parent, 'Data file(s) to compare', start, DATA_FILTER)[0]
+        for path in [p for p in paths if p]:
+            self.add_compare(path)
+
+    def add_compare(self, path_or_ds):
+        """Add a run (a path, read like any data file, or a Dataset) to the comparison."""
+        def done(ds):
+            COMPARE.append(dict(ds=ds, name=ds.source.name, color=CMP_COLORS[len(COMPARE) % len(CMP_COLORS)], ls='-', lw=1.0,
+                                shift=0.0, factor=1.0, on=True, cache={}))
+            self._push_cmp(keep=len(COMPARE) - 1); self._cmp_redraw()
+
+        def fail(ex):
+            log.warning('Could not read %s for comparison', path_or_ds, exc_info=ex)
+            self.cm_info.value = f"<span class='pda-err'>Could not read {html.escape(str(path_or_ds))}: {html.escape(str(ex))}</span>"
+        if isinstance(path_or_ds, Dataset):
+            return done(path_or_ds)
+        if load_async is not None:
+            return load_async(path_or_ds, done, fail)
+        try:
+            ds = Dataset.load(path_or_ds)
+        except Exception as ex:
+            return fail(ex)
+        done(ds)
+
+    def _on_cm_edit(self, key, ch):
+        if self._clock:
+            return
+        i = self._cmp_sel()
+        if i is None:
+            return
+        v = ch['new']
+        if key in ('lw', 'shift', 'factor'):
+            v = float(v)
+        COMPARE[i][key] = v
+        if key in ('name', 'on'):
+            self._push_cmp(keep=i)
+        self._cmp_redraw()
+
+    def _cm_remove(self):
+        i = self._cmp_sel()
+        if i is None:
+            return
+        run = COMPARE.pop(i)
+        try:
+            run['ds'].close()
+        except Exception:
+            log.debug('closing a compared run', exc_info=True)
+        self._push_cmp(keep=min(i, len(COMPARE) - 1) if COMPARE else None); self._cmp_redraw()
+
+    def _cm_clear(self):
+        while COMPARE:
+            self.cm_list.value = 0; self._cm_remove()
 
     def _ref_page(self, page, row, note):
         px = lambda v: w.Layout(width=f'{v}px')
@@ -2590,6 +2820,10 @@ class PDAApp:
                        f"{len(r['peaks'])} peak(s)</span></div>")
         if self.ms_ok:
             out.append(f"<div class='pda-meta'>MS: {len(self.ms_res)} trace(s), {len(self.ms_rows)} peak(s)</div>")
+        shown = [r for r in COMPARE if r['on']]
+        if shown:
+            out.append("<div class='pda-meta'>Compared with: " + ', '.join(
+                f"<span class='pda-sw' style='background:{r['color']}'></span>{html.escape(r['name'])}" for r in shown) + '</div>')
         self.status.value = "<div class='pda-lines'>" + ''.join(out) + '</div>'
 
     def eic_values(self):
@@ -2740,6 +2974,8 @@ class PDAApp:
             for q in r['peaks']:
                 if v0 <= q['rt'] <= v1:
                     lab = True; neg = neg or q.get('sign', 1) < 0
+        for _run, t2, y2 in self._cmp_pda_lines(mode, span):
+            seen.append(y2[(t2 >= v0) & (t2 <= v1)])
         lab = lab and self.labels.value
         y0, y1 = nice_ylim(seen, top=0.13 if lab else 0.05, bottom=0.12 if lab and neg else 0.05)
         return self._y_override('C', mode, y0, y1)
@@ -2755,6 +2991,8 @@ class PDAApp:
                 seen += [r['y_raw'][vis] * s, r['bl'][vis] * s]
             seen.append(y[vis] * s)
             lab = lab or any(v0 <= q['rt'] <= v1 for q in r['peaks'])
+        for _run, _label, t2, y2 in self._cmp_ms_lines(norm, cs):
+            seen.append(y2[(t2 >= v0) & (t2 <= v1)])
         lab = lab and self.labels.value
         y0, y1 = nice_ylim(seen, top=0.15 if lab else 0.05, bottom=0.03)
         return self._y_override('MC', norm, y0, y1)
@@ -3286,6 +3524,8 @@ class PDAApp:
                 if polys:
                     ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=FA, linewidths=0))
                     ax.add_collection(LineCollection(segs, colors=col_, linewidths=0.8 * LW, linestyles=lss))
+        for run, t2, y2 in self._cmp_pda_lines(mode, span):    # other runs, at the live channel
+            ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=run['lw'] * LW, label=run['name'], zorder=1.9)
         lab = self.labels.value and bool(marks)
         y0, y1 = self._c_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
@@ -3306,7 +3546,7 @@ class PDAApp:
         ax.set_ylabel({'overlay': y_unit(self.ds.source), 'normalize': y_norm(self.ds.source),
                        'stack': 'Absorbance (mAU, stacked)'}[mode])
         if self.res:
-            legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.res), 3),
+            legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.res) + len(self._cmp_pda_traces()), 3),
                    borderaxespad=0.15, handlelength=1.6, columnspacing=1.2)
         panel_label(f, self.ds.source.name)
         if self._compose:                                    # combined figure: a plain (drawn) cursor and %B guide
@@ -3486,6 +3726,9 @@ class PDAApp:
             for col_, polys in _pk.values():
                 if polys:
                     ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=STYLE['fill_alpha'], linewidths=0))
+        for run, label, t2, y2 in self._cmp_ms_lines(norm, cs):
+            ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=0.8 * run['lw'] * STYLE['line_scale'],
+                    label=f"{run['name']}: {label}", zorder=1.9)
         lab = self.labels.value and bool(marks)
         y0, y1 = self._mc_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
@@ -3493,7 +3736,7 @@ class PDAApp:
         if lab and not fast:
             label_peaks(ax, marks, v0, v1, y0, y1, axw, axh)
         if self.ms_res:
-            legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.ms_res), 4),
+            legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.ms_res) + len(self._cmp_ms_traces()), 4),
                    borderaxespad=0.15, handlelength=1.6)
         if not fast: minor_ticks(ax)
         ax2 = draw_gradient(ax, v0, v1, self.ds.grad, True)

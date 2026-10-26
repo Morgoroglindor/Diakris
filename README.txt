@@ -110,6 +110,12 @@ Speed (viewer)
   Typical (NeoBn_2, headless): cursor move 160 -> ~8 ms + spectra, full redraw 410 -> ~260 ms.
   The %B guide line / dot / label use the colour of the gradient curve (Gradient tab > "Same colour as the gradient curve").
 
+Compare runs (viewer, tab "Compare runs")
+  Add other data files (or .D / .raw folders): each is drawn over the PDA chromatogram (at the live channel: wavelength,
+  band, reference band, baseline) and / or the MS chromatograms (same event, TIC / EIC m/z, MS baseline), in its own colour,
+  with line style / width, a time shift and a scale factor per run; Normalize / Stack apply to them too. The y range, the
+  legend, saved figures and the combined PDA + MS figure include them; they stay when another file is opened.
+
 Reference spectra (viewer, tab "Reference spectra")
   Load a reference from a CSV/TXT (wavelength, absorbance), keep the cursor spectrum as a reference, or take the spectrum at a
   retention time of another data file / .D or .raw folder. References are drawn over the UV-vis spectrum (colour, line style and
