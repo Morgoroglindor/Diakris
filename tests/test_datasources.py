@@ -150,3 +150,67 @@ def test_converted_mzml_is_removed_after_reading(tmp_path, monkeypatch):
     assert not out.exists()                                    # the temporary mzML went once it was read
     assert src.pda()[0][-1] == pytest.approx(10.0)
     assert src.name == 'x' and 'converted' in src.format
+
+
+# ------------------------------------------------------------------------------------- LabSolutions ASCII export
+def _ls_export(path, sections, extra=''):
+    """A LabSolutions 'ASCII output' file (Windows-1252, like the real one: accented folder names in the header)."""
+    head = ('[Header]\nApplication Name\tLabSolutions\nVersion\t5.96\nData File Name\tC:\\LabSolutions\\Data\\L' + chr(237) + 'via\\h2o_2.lcd\n\n'
+            '[Sample Information]\nSample Name\th2o_2\n\n[Peak Table(PDA-Ch1)]\n# of Peaks\t1\nPeak#\tR.Time\tArea\n1\t3.000\t1000\n\n')
+    body = ''
+    for name, params, t, cols in sections:
+        body += f'[{name}]\n' + ''.join(f'{k}\t{v}\n' for k, v in params) + cols[0] + '\n'
+        body += ''.join('\t'.join([f'{a:.5f}'] + [f'{v:.0f}' for v in row]) + '\n' for a, row in zip(t, cols[1])) + '\n'
+    with open(path, 'w', encoding='cp1252', newline='\r\n') as fh:
+        fh.write(head + body + extra)
+    return str(path)
+
+
+def test_labsolutions_ascii_pda_and_fluorescence_channels(tmp_path):
+    t1 = np.arange(0, 10, 1 / 120); t2 = np.arange(0, 10, 0.64 / 60)
+    rf = 13500 + gauss(t1, 6.0, 0.05, 30000)                  # mV x 0.001
+    pda = gauss(t2, 3.0, 0.05, 220000)                        # written in uAU, labelled mAU
+    pB = np.interp(t2, [0, 5, 6, 10], [10, 50, 95, 95])
+    p = _ls_export(tmp_path / 'h2o_2.txt', [
+        ('LC Chromatogram(Detector A-Ch1)', [('Intensity Units', 'mV'), ('Intensity Multiplier', '0.001'),
+                                             ('Ex. Wavelength(nm)', '470'), ('Em. Wavelength(nm)', '545')],
+         t1, ('R.Time (min)\tIntensity', rf[:, None])),
+        ('PDA Multi Chromatogram(Ch1)', [('Intensity Units', 'mAU'), ('Intensity Multiplier', '1'), ('Wavelength(nm)', '254'),
+                                         ('Bandwidth(nm)', '4')], t2, ('R.Time (min)\tIntensity', pda[:, None])),
+        ('LC Status Trace(Pump B.Conc)', [], t2, ('R.Time (min)\tValue', (pB * 1000)[:, None] / 1000))])
+    assert ds.kind_of(p) == 'labsolutions'
+    with ds.open_data(p) as src:
+        t, wl, A = src.pda()
+        assert list(wl) == [254.0, 470.0] and src.name == 'h2o_2' and src.sample == 'h2o_2'
+        assert A[:, 0].max() == pytest.approx(220.0, rel=0.01)              # uAU -> mAU
+        assert A[:, 1].max() == pytest.approx(43.5, rel=0.01)               # x 0.001 -> mV
+        assert t[np.argmax(A[:, 0])] == pytest.approx(3.0, abs=0.02) and t[np.argmax(A[:, 1])] == pytest.approx(6.0, abs=0.02)
+        assert 'PDA Ch1 254 nm (mAU)' in src.note and 'Ex 470 / Em 545 nm (mV)' in src.note and src.unit_label == 'Signal'
+        pts = src.method_gradient()['points']
+        assert len(pts) < 12                                                  # a few corners, not every sample
+        tp, bp = np.array(pts).T
+        assert np.abs(np.interp(t2, tp, bp) - pB).max() < 1.5
+
+
+def test_labsolutions_ascii_pda_3d(tmp_path):
+    t = np.arange(0, 5, 0.64 / 60); wl = np.arange(200.0, 302.0, 2.0)
+    A = np.outer(gauss(t, 2.0, 0.05, 100000), gauss(wl, 254, 20, 1.0))
+    p = _ls_export(tmp_path / 'run3d.txt', [
+        ('PDA 3D', [('Intensity Units', 'mAU'), ('Intensity Multiplier', '1')], t,
+         ('R.Time (min)\t' + '\t'.join(f'{w:g}' for w in wl), A))])
+    with ds.open_data(p) as src:
+        t2, wl2, A2 = src.pda()
+        assert A2.shape == A.shape and np.allclose(wl2, wl) and A2.max() == pytest.approx(100.0, rel=0.01)
+
+
+def test_labsolutions_ascii_without_chromatograms_is_rejected(tmp_path):
+    p = _ls_export(tmp_path / 'empty.txt', [])
+    with pytest.raises(ValueError, match='No chromatogram'):
+        ds.open_data(p)
+
+
+def test_plain_text_table_is_not_read_as_utf16(tmp_path):
+    p = tmp_path / 'cp1252.txt'                                # even length, Windows-1252 accent: once misread as UTF-16
+    p.write_bytes(('Tempo (min)\tSinal ' + chr(193) + 'vila\n0.0\t1\n0.5\t2\n1.0\t3\n1.5\t4\n2.0\t5\n2.5\t4\n3.0\t3\n3.5\t2\n4.0\t1\n').encode('cp1252'))
+    from advisor_core import load_table
+    assert load_table(str(p)).shape == (9, 2)

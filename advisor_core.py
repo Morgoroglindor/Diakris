@@ -35,12 +35,13 @@ def load_table(path):
     import pandas as pd
     with open(path, 'rb') as fh:
         raw = fh.read()
-    text = None
-    for enc in ('utf-8-sig', 'utf-16', 'cp1252', 'latin-1'):
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in raw[:400]:    # UTF-16 only with a BOM / NUL bytes: any
+        text = raw.decode('utf-16', 'replace')                            # even-length file 'decodes' as UTF-16
+    else:
         try:
-            text = raw.decode(enc); break
+            text = raw.decode('utf-8-sig')
         except UnicodeDecodeError:
-            continue
+            text = raw.decode('cp1252', 'replace')
     lines = [l for l in text.splitlines() if l.strip()]
     num = re.compile(r'^\s*[-+]?\d')
     first = next((i for i, l in enumerate(lines) if num.match(l)), None)

@@ -86,6 +86,11 @@ Supported data (datasources.py; the viewer and the method advisor open them all)
   ANDI / netCDF .cdf             own reader (scipy): ANDI-MS and ANDI-Chromatography - tested on real GC-MS .cdf files
   mzML                           own reader: MS scans by level/polarity, PDA spectra, UV/TIC chromatograms - tested on public
                                  sample files plus a synthetic file with PDA spectra
+  LabSolutions ASCII export     .txt from LabSolutions (File > Export > ASCII, starts with [Header]): every chromatogram
+  (.txt)                        section (LC detector, PDA multi-chromatogram, MS) is a channel on the wavelength axis
+                                (PDA at its nm, fluorescence at Ex nm, the note says which is where); a [PDA 3D] section
+                                gives real spectra; %B from an exported 'LC Status Trace' of B.Conc. PDA values are written
+                                in uAU (labelled mAU) and converted - tested on h2o_2.txt (PDA 254 nm + RF Ex470/Em545)
   CSV / TXT / TSV                time + signal column(s), or a time x wavelength matrix (wavelengths in the header row)
   Thermo .raw, Bruker .d         vendor formats: converted automatically through ProteoWizard msconvert or ThermoRawFileParser
                                  when installed (msconvert on PATH, or ThermoRawFileParser.exe next to the program); Bruker

@@ -38,7 +38,7 @@ DATA_FILTER = ('Chromatography data (*.lcd *.cdf *.mzML *.raw *.dx *.csv *.txt *
 
 # ================================================================================================== recognising paths
 def kind_of(path):
-    """'lcd' | 'agilent' | 'waters' | 'bruker' | 'dx' | 'thermo' | 'andi' | 'mzml' | 'ascii' | None."""
+    """'lcd' | 'agilent' | 'waters' | 'bruker' | 'dx' | 'thermo' | 'andi' | 'mzml' | 'labsolutions' | 'ascii' | None."""
     p = os.path.normpath(path)
     low = p.lower()
     if os.path.isdir(p):
@@ -57,7 +57,7 @@ def kind_of(path):
     if low.endswith('.mzml'): return 'mzml'
     if low.endswith('.dx'): return 'dx'
     if low.endswith('.raw'): return 'thermo'
-    if low.endswith(ASCII_EXT): return 'ascii'
+    if low.endswith(ASCII_EXT): return 'labsolutions' if is_labsolutions_ascii(p) else 'ascii'
     return None
 
 
@@ -67,7 +67,7 @@ def is_data_path(path):
 
 KIND_NAMES = {'lcd': 'Shimadzu LabSolutions .lcd', 'agilent': 'Agilent .D folder', 'waters': 'Waters .raw folder',
               'bruker': 'Bruker .d folder', 'dx': 'Agilent OpenLab .dx', 'thermo': 'Thermo .raw', 'andi': 'ANDI/netCDF .cdf',
-              'mzml': 'mzML', 'ascii': 'ASCII table'}
+              'mzml': 'mzML', 'labsolutions': 'LabSolutions ASCII export', 'ascii': 'ASCII table'}
 
 
 def describe(path):
@@ -512,6 +512,171 @@ class AsciiSource(Source):
         return t2, wl, A
 
 
+# ==================================================================================== LabSolutions ASCII export
+def read_text(path):
+    """A text file as str: UTF-8 (with or without BOM), UTF-16 only when it has a BOM or NUL bytes, else Windows-1252
+    (what LabSolutions writes, e.g. accented folder names in the header)."""
+    with open(path, 'rb') as fh:
+        raw = fh.read()
+    if raw[:2] in (b'\xff\xfe', b'\xfe\xff') or b'\x00' in raw[:400]:
+        return raw.decode('utf-16', 'replace')
+    try:
+        return raw.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        return raw.decode('cp1252', 'replace')
+
+
+def is_labsolutions_ascii(path):
+    """LabSolutions 'ASCII output' (File > Export Data > ASCII): starts with a [Header] section."""
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(4096)
+    except OSError:
+        return False
+    if b'\x00' in head[:400]:
+        head = head.decode('utf-16', 'ignore').encode('ascii', 'ignore')
+    head = head.lstrip(b'\xef\xbb\xbf \r\n\t')
+    return head.startswith(b'[Header]') and b'LabSolutions' in head
+
+
+def _num(v):
+    try: return float(str(v).strip().replace(',', '.'))
+    except ValueError: return None
+
+
+def parse_labsolutions(text):
+    """{section name: [lines]} in file order (repeated names get ' #2', ' #3')."""
+    out, name = {}, None
+    for line in text.splitlines():
+        m = re.match(r'^\[(.+)\]\s*$', line)
+        if m:
+            name = m.group(1).strip(); k = 2
+            while name in out:
+                name = f'{m.group(1).strip()} #{k}'; k += 1
+            out[name] = []
+        elif name is not None:
+            out[name].append(line.rstrip('\r\n'))
+    return out
+
+
+def _ls_blocks(lines):
+    """Data blocks of one section: each 'R.Time (min)' header row with the numeric rows under it, plus the
+    'key<TAB>value' parameters above it. Yields (params, header cells, rows array)."""
+    params, i = {}, 0
+    while i < len(lines):
+        cells = lines[i].split('\t')
+        if cells[0].strip().lower().startswith('r.time'):
+            rows, j = [], i + 1
+            while j < len(lines):
+                vals = [_num(x) for x in lines[j].split('\t') if x.strip() != '']
+                if not vals or any(v is None for v in vals):
+                    break
+                rows.append(vals); j += 1
+            if rows:
+                n = min(len(r) for r in rows)
+                yield dict(params), [x.strip() for x in cells], np.array([r[:n] for r in rows], float)
+            params, i = {}, j
+            continue
+        if len(cells) >= 2 and cells[0].strip():
+            params[cells[0].strip()] = cells[1].strip()
+        i += 1
+
+
+def _corners(t, y, tol=0.6):
+    """A sampled piecewise-linear trace (e.g. the pump's %B, often in whole %) -> its corner points [(t, y), ...]
+    (Ramer-Douglas-Peucker: keep the point farthest from the chord while it is more than `tol` away)."""
+    t = np.asarray(t, float); y = np.asarray(y, float)
+    if len(t) < 2:
+        return None
+    keep, stack = {0, len(t) - 1}, [(0, len(t) - 1)]
+    while stack:
+        a, b = stack.pop()
+        if b - a < 2:
+            continue
+        line = y[a] + (y[b] - y[a]) * (t[a:b + 1] - t[a]) / ((t[b] - t[a]) or 1)
+        k = int(np.argmax(np.abs(y[a:b + 1] - line)))
+        if abs(y[a + k] - line[k]) > tol:
+            keep.add(a + k); stack += [(a, a + k), (a + k, b)]
+    return [(round(float(t[i]), 4), round(float(y[i]), 3)) for i in sorted(keep)]
+
+
+class LabSolutionsAsciiSource(Source):
+    """Shimadzu LabSolutions ASCII export (.txt): every chromatogram section ([LC Chromatogram(...)], [PDA Multi
+    Chromatogram(...)], [MS Chromatogram], ...) becomes a channel; a [PDA 3D] section, when exported, is the PDA matrix.
+    Values = raw x 'Intensity Multiplier', except PDA sections: their intensities are written in uAU although labelled
+    mAU with multiplier 1 (checked against the .lcd of the same run), so they are divided by 1000. The %B comes from an
+    'LC Status Trace' of the B concentration when one was exported."""
+    format = 'LabSolutions ASCII export'
+
+    def __init__(self, path):
+        super().__init__(path)
+        sec = parse_labsolutions(read_text(self.path))
+        smp = dict(l.split('\t', 1) for l in sec.get('Sample Information', []) if '\t' in l)
+        self.sample = (smp.get('Sample Name') or '').strip()
+        self.channels, self.matrix, self.grad_pts = [], None, None
+        for name, lines in sec.items():
+            low = name.lower()
+            if 'status trace' in low:
+                if re.search(r'b\.?\s*conc', low):
+                    for _p, _h, rows in _ls_blocks(lines):
+                        self.grad_pts = _corners(rows[:, 0], rows[:, 1])
+                continue
+            if 'chromatogram' not in low and not low.startswith('pda 3d'):
+                continue
+            pda = low.startswith('pda')
+            for p, head, rows in _ls_blocks(lines):
+                if len(rows) < 2:
+                    continue
+                mult = _num(p.get('Intensity Multiplier', '1')) or 1.0
+                scale = mult * (1e-3 if pda and mult == 1.0 else 1.0)
+                units = p.get('Intensity Units', '') or ('mAU' if pda else '')
+                wls = [_num(x) for x in head[1:rows.shape[1]]]
+                if rows.shape[1] > 8 and all(w is not None for w in wls):           # PDA 3D: the header row holds the nm
+                    self.matrix = (rows[:, 0], np.array(wls, float), (rows[:, 1:] * scale).astype(np.float32))
+                    continue
+                self.channels.append(self._channel(name, p, rows[:, 0], rows[:, 1] * scale, units))
+        if self.matrix is None and not self.channels:
+            raise ValueError('No chromatogram in this LabSolutions export (export it with the chromatogram / PDA data ticked).')
+
+    @staticmethod
+    def _channel(name, p, t, y, units):
+        inner = re.search(r'\((.*)\)', name); det = inner.group(1) if inner else name
+        if name.lower().startswith('pda') and not det.lower().startswith('pda'):
+            det = 'PDA ' + det
+        wl = _num(p.get('Wavelength(nm)', '')); ex = _num(p.get('Ex. Wavelength(nm)', '')); em = _num(p.get('Em. Wavelength(nm)', ''))
+        mz = p.get('m/z') or p.get('M/Z')
+        if wl:
+            label = f'{det} {wl:g} nm'
+        elif ex and em:
+            label = f'{det} Ex {ex:g} / Em {em:g} nm'
+        elif mz:
+            label = f'{det} m/z {mz}'
+        else:
+            label = det
+        return dict(label=label, t=np.asarray(t, float), y=np.asarray(y, float), units=units.strip(), wl=wl or ex or None)
+
+    def method_gradient(self):
+        return dict(points=self.grad_pts, flow=None, temperature=None) if self.grad_pts and len(self.grad_pts) >= 2 else None
+
+    def _make_pda(self):
+        if self.matrix is not None:
+            if self.channels:
+                self.note = 'Also in the file: ' + ', '.join(c['label'] for c in self.channels) + ' (the PDA 3D data is shown).'
+            return self.matrix
+        t, wl, A = _pseudo_pda([(c['t'], c['y'], c['wl']) for c in self.channels])
+        where = []
+        for c in self.channels:                                  # which column of the wavelength axis holds which trace
+            y = np.interp(t, c['t'], c['y'])
+            j = int(np.argmin([np.abs(y - A[:, k]).max() for k in range(A.shape[1])]))
+            where.append(f"{wl[j]:g} nm = {c['label']}" + (f" ({c['units']})" if c['units'] else ''))
+        units = {c['units'] for c in self.channels}
+        u = units.pop() if len(units) == 1 else ''
+        self.unit_label = 'Absorbance (mAU)' if u == 'mAU' else f'Signal ({u})' if u else 'Signal'
+        self.note = (f'LabSolutions ASCII export, {len(self.channels)} chromatogram(s), no spectra; on the wavelength axis: '
+                     + '; '.join(where) + '.')
+        return t, wl, A
+
+
 # ============================================================================== Thermo .raw / Bruker .d (converters)
 def _find_tool(names, extra_globs=()):
     for n in names:
@@ -616,6 +781,8 @@ def open_data(path):
         return AndiSource(path)
     if k == 'mzml':
         return MzmlSource(path)
+    if k == 'labsolutions':
+        return LabSolutionsAsciiSource(path)
     if k == 'ascii':
         return AsciiSource(path)
     if k in ('thermo', 'bruker'):
