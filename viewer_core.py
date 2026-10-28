@@ -245,6 +245,11 @@ PEAK_COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b',
                '#0b5394', '#e6550d', '#31a354']
 
 
+def mz_text(mz):
+    """m/z as typed for an EIC: up to 4 decimals, no trailing zeros (432.2799, 301.1)."""
+    return f'{mz:.4f}'.rstrip('0').rstrip('.')
+
+
 def peak_color(k, fallback):
     """Colour of the k-th peak (0-based, in retention order) of a trace whose own colour is `fallback`."""
     return PEAK_COLORS[k % len(PEAK_COLORS)] if STYLE['peak_colors'] else fallback
@@ -733,7 +738,9 @@ class PDAApp:
             self.tic_on = w.Checkbox(True, description='TIC', indent=False, layout=px(60))
             self.eic_txt = w.Text(value='', placeholder='e.g. 303.1, 505.2', continuous_update=False,
                                   layout=px(420), **D('EIC m/z', 100))
-            self.eic_tol = w.BoundedFloatText(value=0.5, min=0.05, max=5, step=0.05, layout=px(70))
+            hires = getattr(self.ds.source, 'mz_grid', 20) > 100      # high-resolution MS: a narrower EIC window
+            self.eic_tol = w.BoundedFloatText(value=0.01 if hires else 0.5, min=0.001, max=5, step=0.005 if hires else 0.05,
+                                              layout=px(70))
             self.ms_norm = w.Checkbox(True, description='Normalize traces', indent=False, layout=px(140))
             self.ms_blm = w.Dropdown(options=[('none', 'none'), ('asls', 'asls'), ('asls by segments', 'seg')], value='seg',
                                      layout=px(330), **D('MS baseline', 100))
@@ -1335,7 +1342,7 @@ class PDAApp:
             if items is None:
                 e = self.ev.value if self.ev.value in src.events else sorted(src.events)[0]
                 sel = src.events[e]; tm = src.t_min[sel]; tic = src.tic[sel].astype(float)
-                raw = ([('TIC', tic)] if self.tic_on.value else []) + [(f'm/z {mz:g}', src.eic(e, mz, self.eic_tol.value)[1])
+                raw = ([('TIC', tic)] if self.tic_on.value else []) + [('m/z ' + mz_text(mz), src.eic(e, mz, self.eic_tol.value)[1])
                                                                       for mz in eics]
                 mode = self.ms_blm.value; txt = (self.ms_breaks.value or '').strip().lower()
                 brk = ([] if txt in ('none', 'no', '-') else sorted(float(x) for x in re.findall(r'[-+]?\d+\.?\d*', txt))
@@ -2949,7 +2956,7 @@ class PDAApp:
         items = []
         if self.tic_on.value: items.append(('TIC', self.ds.source.tic[sel].astype(float)))
         for mz in self.eic_values():
-            items.append((f'm/z {mz:g}', self.ds.source.eic(e, mz, self.eic_tol.value)[1]))
+            items.append(('m/z ' + mz_text(mz), self.ds.source.eic(e, mz, self.eic_tol.value)[1]))
         mode = self.ms_blm.value; brk = None
         for i, (label, y) in enumerate(items):
             y_raw, bl = y, np.zeros_like(y)
@@ -3830,7 +3837,8 @@ class PDAApp:
         if not len(k):
             return mz, it, None, 0
         mzb, itb = self.ms_spectrum(sel[k], src)
-        mz2, it2 = subtract_ms_background(mz, it, mzb, itb, self.ms_bg_f.value, self.ms_bg_clean.value)
+        mz2, it2 = subtract_ms_background(mz, it, mzb, itb, self.ms_bg_f.value, self.ms_bg_clean.value,
+                                          grid=float(getattr(src, 'mz_grid', 20)))
         return mz2, it2, (mzb, itb * self.ms_bg_f.value), len(k)
 
     def _ms_bg_enable(self):
@@ -3857,8 +3865,9 @@ class PDAApp:
         src = self.ds.source if src is None else src
         mz = np.concatenate([src.scans[i][0] for i in scan_idx]); it = np.concatenate([src.scans[i][1] for i in scan_idx]).astype(float)
         if len(mz) == 0: return mz, it
-        g = np.round(mz * 20).astype(int); u, inv = np.unique(g, return_inverse=True)
-        return u / 20.0, np.bincount(inv, weights=it) / len(scan_idx)      # m/z grid is exactly 1/20 (raw uint16 / 20)
+        grid = float(getattr(src, 'mz_grid', 20))            # .lcd: m/z is exactly raw uint16 / 20; high resolution: finer
+        g = np.round(mz * grid).astype(np.int64); u, inv = np.unique(g, return_inverse=True)
+        return u / grid, np.bincount(inv, weights=it) / len(scan_idx)
 
     @styled
     def draw_ms_chrom(self):
@@ -3937,6 +3946,7 @@ class PDAApp:
         sel, tm, j, lo, hi = self.ms_scan()
         mz, it = self.ms_spectrum(sel[lo:hi])
         scan_rng = (float(mz.min()), float(mz.max())) if len(mz) else None       # the x range stays that of the scan
+        hr = getattr(self.ds.source, 'mz_grid', 20) <= 100   # unit resolution: labels with 1 decimal, at least 5 m/z apart
         mz, it, bg, nbg = self.ms_clean(self.ds.source, sel, tm, j, mz, it)
         unit = ' (counts)'
         if len(mz):
@@ -3972,9 +3982,9 @@ class PDAApp:
             for k in np.argsort(it)[::-1]:                   # strongest ions, at least 5 m/z apart
                 if len(chosen) >= 12: break
                 if not vis_[k]: continue
-                if all(abs(mz[k] - mz[c]) >= 5 for c in chosen): chosen.append(k)
+                if all(abs(mz[k] - mz[c]) >= (5 if hr else 0.5 * (x1 - x0) / 60) for c in chosen): chosen.append(k)
             label_peaks(ax, [(it[k], mz[k], it[k], P['label_color'] or INK, False) for k in chosen], x0, x1, y0, y1,
-                        G['axw'], axh, fs=P['annot_size'], fmt='{:.1f}')
+                        G['axw'], axh, fs=P['annot_size'], fmt='{:.4f}' if not hr else '{:.1f}')
         eic_cols = [r['color'] for r in self.ms_res if r['label'] != 'TIC']     # same colour as the EIC trace
         for i, v in enumerate(self.eic_values()):
             ax.axvline(v, color=eic_cols[i] if i < len(eic_cols) else 'tab:orange', lw=0.8 * STYLE['line_scale'], ls='--')

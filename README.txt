@@ -98,6 +98,12 @@ Supported data (datasources.py; the viewer and the method advisor open them all)
                                 gives real spectra; %B from an exported 'LC Status Trace' of B.Conc. PDA values are written
                                 in uAU (labelled mAU) and converted - tested on h2o_2.txt (PDA 254 nm + RF Ex470/Em545)
   CSV / TXT / TSV                time + signal column(s), or a time x wavelength matrix (wavelengths in the header row)
+  Bruker .d with analysis.baf    micrOTOF / maXis / impact / amaZon: read directly with Bruker's Baf2Sql library
+                                 (vendor/baf2sql/baf2sql_c.dll, signed by Bruker; python tools/fetch_baf2sql.py downloads it,
+                                 the installer bundles it). MS only: centroided line spectra, one event per acquisition key
+                                 (polarity / MS level); the chromatogram panel shows the TIC. High-resolution m/z: spectra keep
+                                 4 decimals, EIC tolerance starts at 0.01. The first opening writes Bruker's index
+                                 analysis.sqlite into the .d folder (as DataAnalysis does). Tested on a maXis run.
   Thermo .raw, Bruker .d         vendor formats: converted automatically through ProteoWizard msconvert or ThermoRawFileParser
                                  when installed (msconvert on PATH, or ThermoRawFileParser.exe next to the program); Bruker
                                  timsTOF falls back to the TIC from analysis.tdf. NOT TESTED (no sample files here).

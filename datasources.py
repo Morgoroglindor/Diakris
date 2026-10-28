@@ -768,6 +768,35 @@ class ConvertedSource(MzmlSource):
         return MzmlSource._make_pda(self)
 
 
+# ================================================================================== Bruker .d with analysis.baf
+class BafSource(Source):
+    """Bruker .d (micrOTOF / maXis / impact / amaZon ...) read with Bruker's Baf2Sql library (bruker_baf.py): MS scans
+    only (centroided line spectra), one MS event per acquisition key; the chromatogram panel shows the TIC."""
+    format = 'Bruker .d (BAF)'
+    mz_grid = 1e4                                           # high resolution: spectra averaged on a 0.0001 m/z grid
+
+    def __init__(self, path):
+        super().__init__(path)
+        import bruker_baf
+        r = bruker_baf.read_baf(self.path)
+        if not r['events']:
+            raise ValueError('No spectra in analysis.baf.')
+        self._set_ms([(t, [(m.astype(np.float32), i.astype(np.float32)) for m, i in sc]) for t, sc in r['events']])
+        self.event_labels = r['labels']
+        p = r['props']
+        self.instrument = ' '.join(x for x in (p.get('InstrumentVendor'), p.get('InstrumentName')) if x)
+        self.sample = p.get('SampleName', '')
+        self.format = f'Bruker {p.get("InstrumentName") or ".d"} (BAF)'
+        self.unit_label = 'TIC (counts)'
+        self.note = ('MS only: the chromatogram panel shows the TIC (the wavelength axis is a placeholder); '
+                     + ', '.join(f'event {k + 1} = {lab}' for k, lab in enumerate(self.event_labels)) + '.')
+
+    def _make_pda(self):
+        e = min(self.events); sel = self.events[e]
+        t, wl, A = _pseudo_pda([(self.t_min[sel], self.tic[sel].astype(float), None)])
+        return t, wl, A
+
+
 # ======================================================================================================== dispatcher
 def open_data(path):
     """Open any supported file / folder; returns an object with the LCDFile interface."""
@@ -785,6 +814,10 @@ def open_data(path):
         return LabSolutionsAsciiSource(path)
     if k == 'ascii':
         return AsciiSource(path)
+    if k == 'bruker' and os.path.isfile(os.path.join(path, 'analysis.baf')):
+        import bruker_baf                                  # Bruker's own Baf2Sql library, when it is installed
+        if bruker_baf.available():
+            return BafSource(path)
     if k in ('thermo', 'bruker'):
         return ConvertedSource(path, k)
     raise ValueError(f'Not a supported data file or folder: {path}')
