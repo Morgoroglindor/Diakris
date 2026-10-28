@@ -100,3 +100,22 @@ def test_clean_spectrum_masks_lamp_line_and_resamples():
     g, v = clean_spectrum(wl, u, smooth_nm=0, grid=1.0)
     assert g[0] == 400 and np.allclose(np.diff(g), 1.0)
     assert v.max() == pytest.approx(1.0)
+
+
+# ---- mass spectrum background
+def test_ms_background_scans_both_sides_and_range():
+    from pda_tools import ms_background_scans
+    tm = np.arange(0, 5, 0.1)
+    assert list(ms_background_scans(tm, 25, 'around', 0.3, 0.3)) == [19, 20, 21, 22, 28, 29, 30, 31]
+    assert list(ms_background_scans(tm, 25, 'range', t_range=(1.0, 1.2))) == [10, 11, 12]
+    assert len(ms_background_scans(tm, 25, 'none')) == 0
+
+
+def test_subtract_ms_background_drops_background_and_small_ions():
+    from pda_tools import subtract_ms_background
+    mz, it = subtract_ms_background([100.0, 150.0, 301.1, 400.0], [500, 40, 10000, 30], [100.0, 150.0, 222.0], [480, 60, 99])
+    assert list(mz) == [100.0, 301.1, 400.0] and list(it) == [20, 10000, 30]      # 150 went below zero, 222 not in the scan
+    mz, it = subtract_ms_background([100.0, 301.1, 400.0], [520, 10000, 30], [100.0], [500], clean_pct=1.0)
+    assert list(mz) == [301.1]                                                        # 20 and 30 < 1 % of 10000
+    mz, it = subtract_ms_background([100.0], [500], [100.0], [200], factor=2.0)
+    assert list(it) == [100]

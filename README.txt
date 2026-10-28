@@ -75,6 +75,11 @@ MS baseline and mouse zoom (viewer)
   click on a chromatogram = move the cursor, double-click = reset that plot, key F = reset every plot.
   Wavelength of the live channel: the vertical slider left of the PDA chromatogram (linked to the Channel tab).
   Mass spectrum: black by default (light on the dark theme); Display tab > Mass spectrum changes it.
+  Mass spectrum background (tab MS > Mass spectrum background): subtract the mean of the scans on both sides of the cursor
+  (gap / width in min: put the cursor on a peak) or of a time range ("Just before the cursor" fills it in), x a factor;
+  ions at or below zero are removed, then ions under a % of the base peak (default 1 %, 0 = keep all). "Show the
+  subtracted background" draws it in grey. Applies to the comparison runs, saved figures and the CSV export too
+  (pda_tools.ms_background_scans / subtract_ms_background).
 
 Supported data (datasources.py; the viewer and the method advisor open them all)
   Format                         Status

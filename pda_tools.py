@@ -241,3 +241,36 @@ def segmented_baseline(t, y, breaks, lam=1e5, p=1e-3):
         elif b > a:
             bl[a:b] = float(np.min(y[a:b]))
     return bl
+
+
+# ------------------------------------------------------------------------------- mass spectrum background subtraction
+def ms_background_scans(tm, j, mode='around', gap=0.3, width=0.3, t_range=None):
+    """Positions (in the event's scan list, times tm) of the scans that make the background of the spectrum at scan j.
+    mode 'around': the scans gap..gap+width min before and after the cursor scan (both sides of a peak);
+         'range': the scans inside t_range = (t0, t1) min; anything else: none."""
+    tm = np.asarray(tm, float)
+    if mode == 'around':
+        t, e = tm[j], 1e-9                                   # e: scan times are not exact multiples of the gap
+        m = ((tm >= t - gap - width - e) & (tm <= t - gap + e)) | ((tm >= t + gap - e) & (tm <= t + gap + width + e))
+    elif mode == 'range' and t_range is not None:
+        a, b = sorted(float(v) for v in t_range)
+        m = (tm >= a - 1e-9) & (tm <= b + 1e-9)
+    else:
+        return np.zeros(0, int)
+    return np.flatnonzero(m)
+
+
+def subtract_ms_background(mz, it, mz_bg, it_bg, factor=1.0, clean_pct=0.0, grid=20.0):
+    """Mass spectrum less a background spectrum (both on the same 1/grid m/z grid, e.g. averaged scans); ions that go
+    to or below zero are dropped, then (clean_pct > 0) ions under clean_pct % of the base peak. Returns (mz, it)."""
+    mz = np.asarray(mz, float); it = np.asarray(it, float).copy()
+    if len(mz) and len(mz_bg):
+        k, kb = np.round(mz * grid).astype(np.int64), np.round(np.asarray(mz_bg, float) * grid).astype(np.int64)
+        order = np.argsort(kb); kb = kb[order]; ib = np.asarray(it_bg, float)[order]
+        pos = np.clip(np.searchsorted(kb, k), 0, len(kb) - 1)
+        hit = kb[pos] == k
+        it[hit] -= factor * ib[pos[hit]]
+    keep = it > 0
+    if clean_pct and keep.any():
+        keep &= it >= clean_pct / 100.0 * it[keep].max()
+    return mz[keep], it[keep]

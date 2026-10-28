@@ -20,7 +20,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image as PILImage
 from lcd_reader import LCDFile
 from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER, KIND_NAMES
-from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline
+from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline, ms_background_scans, subtract_ms_background
 
 # folder of the program (next to the .exe when frozen): where pda_style.json lives
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
@@ -635,6 +635,7 @@ class PDAApp:
     SETTINGS = ('wl_s', 'bw', 'ref_on', 'ref_wl', 'ref_bw', 'blm', 'lam', 'pasym', 'pol', 'show_bl', 'show_live', 'mode',
                 'labels', 'auto_on', 'prom_auto', 'k', 'prom', 'minw', 'smooth', 'base', 'win', 'sp_bw', 'sp_avg',
                 'sp_norm', 'sp_mask', 'ev', 'tic_on', 'eic_txt', 'eic_tol', 'ms_norm', 'ms_avg', 'ms_link', 'ms_delay',
+                'ms_bgm', 'ms_bg_gap', 'ms_bg_w', 'ms_bg_t0', 'ms_bg_t1', 'ms_bg_f', 'ms_bg_clean', 'ms_bg_show',
                 'fb_keep', 'fb_sort', 'sv_fmt', 'sv_dpi', 'sv_transp', 'sv_cursor', 'sv_dir',
                 'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt',
                 'ms_under')
@@ -746,6 +747,23 @@ class PDAApp:
             self.ms_avg = w.BoundedIntText(value=0, min=0, max=10, layout=px(200), **D('Average ± scans', 105))
             self.ms_under = w.Checkbox(True, description='MS plots right under the PDA plots (one picture)', indent=False,
                                        layout=px(380))
+            # mass spectrum background: averaged scans on both sides of the cursor, or of a time range, subtracted
+            self.ms_bgm = w.Dropdown(options=[('none', 'none'), ('scans on both sides of the cursor', 'around'),
+                                              ('scans of a time range', 'range')], value='none',
+                                     layout=px(450), **D('Subtract background', 150))
+            self.ms_bg_gap = w.BoundedFloatText(value=0.3, min=0.0, max=10.0, step=0.05, layout=px(230), **D('Gap (min)', 150))
+            self.ms_bg_w = w.BoundedFloatText(value=0.3, min=0.01, max=10.0, step=0.05, layout=px(180), **D('Width (min)', 95))
+            t_ms0, t_ms1 = float(tms.min()), float(tms.max())
+            self.ms_bg_t0 = w.BoundedFloatText(value=t_ms0, min=t_ms0, max=t_ms1, step=0.01, layout=px(230), **D('From (min)', 150))
+            self.ms_bg_t1 = w.BoundedFloatText(value=min(t_ms0 + 0.5, t_ms1), min=t_ms0, max=t_ms1, step=0.01, layout=px(180),
+                                               **D('to (min)', 95))
+            self.btn_bg_ms = w.Button(description='Just before the cursor', tooltip='0.6 to 0.1 min before the MS cursor',
+                                      layout=px(170))
+            self.ms_bg_f = w.BoundedFloatText(value=1.0, min=0.0, max=10.0, step=0.1, layout=px(230), **D('Background ×', 150))
+            self.ms_bg_clean = w.BoundedFloatText(value=1.0, min=0.0, max=50.0, step=0.5, layout=px(420),
+                                                  **D('Then drop ions below (% of base peak)', 300))
+            self.ms_bg_show = w.Checkbox(False, description='Show the subtracted background (grey)', indent=False, layout=px(300))
+            self.ms_bg_info = w.HTML()
         # ---- time navigation (under the plots)
         self.tsel = w.FloatSlider(value=t0, min=t0, max=t1, step=dt, continuous_update=True, readout_format='.3f',
                                   layout=grow(), style={'handle_color': ACCENT})
@@ -961,6 +979,9 @@ class PDAApp:
         if self.ms_ok:
             pages.append(page(row(self.ev, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol),
                               row(self.ms_blm, self.ms_p), self.ms_lam, self.ms_breaks, row(self.ms_showbl), self.ms_blinfo,
+                              w.HTML("<div class='pda-sub'>Mass spectrum background</div>"), self.ms_bgm,
+                              row(self.ms_bg_gap, self.ms_bg_w), row(self.ms_bg_t0, self.ms_bg_t1, self.btn_bg_ms),
+                              row(self.ms_bg_f), self.ms_bg_clean, row(self.ms_bg_show), self.ms_bg_info,
                               row(self.ms_under),
                               note('The MS cursor, scan averaging and the PDA-to-MS delay are in the bar under the MS plots. '
                                    'To save the four plots as one figure, tick <i>PDA + MS (one figure)</i> in Save figures.')))
@@ -1369,6 +1390,7 @@ class PDAApp:
                 continue
             j = int(np.argmin(abs(tm - tr))); n = self.ms_avg.value
             mz, it = self.ms_spectrum(sel[max(0, j - n):j + n + 1], src)
+            mz, it, _bg, _n = self.ms_clean(src, sel, tm, j, mz, it, shift=run['shift'])
             if len(mz):
                 out.append((run, mz, it * run['factor'] / cs, float(tm[j])))
         return out
@@ -1908,6 +1930,11 @@ class PDAApp:
             c.observe(S(lambda ch: self.redraw()), 'value')
         if self.ms_ok:
             self.ms_avg.observe(S(lambda ch: self.draw_ms_spec()), 'value')
+            for c in (self.ms_bgm, self.ms_bg_gap, self.ms_bg_w, self.ms_bg_t0, self.ms_bg_t1, self.ms_bg_f, self.ms_bg_clean,
+                      self.ms_bg_show):
+                c.observe(S(lambda ch: self._ms_bg_changed()), 'value')
+            self.btn_bg_ms.on_click(S(lambda _: self._ms_bg_before()))
+            self._ms_bg_enable()
             for c in (self.ms_blm, self.ms_lam, self.ms_p, self.ms_breaks):
                 c.observe(S(lambda ch: self.refresh_ms()), 'value')
             self.ms_showbl.observe(S(lambda ch: self.draw_ms_chrom()), 'value')
@@ -3778,6 +3805,41 @@ class PDAApp:
         f.canvas.draw(); self.bg['H'] = f.canvas.copy_from_bbox(f.bbox)
         self.blit('H', f, [self.cur_h], self.img_heat)
 
+    def ms_clean(self, src, sel, tm, j, mz, it, shift=0.0):
+        """The mass spectrum (mz, it) at scan j of the event (scans sel, times tm) less its background, as chosen in the
+        MS tab. Returns (mz, it, background (mz, it) or None, number of background scans). shift: a comparison run's
+        time shift (its time range moves with it)."""
+        mode = self.ms_bgm.value
+        if mode == 'none' or not len(mz):
+            return mz, it, None, 0
+        rng = (self.ms_bg_t0.value - shift, self.ms_bg_t1.value - shift)
+        k = ms_background_scans(tm, j, mode, self.ms_bg_gap.value, self.ms_bg_w.value, rng)
+        if not len(k):
+            return mz, it, None, 0
+        mzb, itb = self.ms_spectrum(sel[k], src)
+        mz2, it2 = subtract_ms_background(mz, it, mzb, itb, self.ms_bg_f.value, self.ms_bg_clean.value)
+        return mz2, it2, (mzb, itb * self.ms_bg_f.value), len(k)
+
+    def _ms_bg_enable(self):
+        m = self.ms_bgm.value
+        self.ms_bg_gap.disabled = self.ms_bg_w.disabled = m != 'around'
+        self.ms_bg_t0.disabled = self.ms_bg_t1.disabled = self.btn_bg_ms.disabled = m != 'range'
+        self.ms_bg_f.disabled = self.ms_bg_clean.disabled = self.ms_bg_show.disabled = m == 'none'
+        notes = {'none': '',
+                 'around': 'The mean of the scans on both sides of the cursor (gap..gap + width away) is subtracted: '
+                           'put the cursor on a peak and choose a gap a little larger than half the peak width.',
+                 'range': 'The mean of the scans in this time range (e.g. just before the peak, or a blank stretch) is '
+                          'subtracted from the spectrum at the cursor, wherever the cursor is.'}
+        self.ms_bg_info.value = (f"<div class='pda-note'>{notes[m]} Ions that drop to zero or below are removed; the "
+                                 "export (CSV) and saved figures use the cleaned spectrum.</div>") if notes[m] else ''
+
+    def _ms_bg_changed(self):
+        self._ms_bg_enable(); self.draw_ms_spec()
+
+    def _ms_bg_before(self):
+        t = float(self.ms_t.value)
+        self.ms_bg_t0.value = max(self.ms_bg_t0.min, t - 0.6); self.ms_bg_t1.value = max(self.ms_bg_t0.min, t - 0.1)
+
     def ms_spectrum(self, scan_idx, src=None):
         src = self.ds.source if src is None else src
         mz = np.concatenate([src.scans[i][0] for i in scan_idx]); it = np.concatenate([src.scans[i][1] for i in scan_idx]).astype(float)
@@ -3860,9 +3922,14 @@ class PDAApp:
         ax.set_autoscale_on(False)
         sel, tm, j, lo, hi = self.ms_scan()
         mz, it = self.ms_spectrum(sel[lo:hi])
+        scan_rng = (float(mz.min()), float(mz.max())) if len(mz) else None       # the x range stays that of the scan
+        mz, it, bg, nbg = self.ms_clean(self.ds.source, sel, tm, j, mz, it)
         unit = ' (counts)'
         if len(mz):
             cs, unit = counts_scale(float(it.max())); it = it / cs
+            if bg is not None and self.ms_bg_show.value and len(bg[0]):          # what was taken away, behind the spectrum
+                bst = np.column_stack([np.zeros_like(bg[1]), bg[1] / cs, np.full_like(bg[1], np.nan)]).ravel()
+                ax.plot(np.repeat(bg[0], 3), bst, color='#9E9E9E', lw=P['line'], alpha=0.6, zorder=1.5)
             stems = np.column_stack([np.zeros_like(it), it, np.full_like(it, np.nan)]).ravel()   # one path: fast
             ax.plot(np.repeat(mz, 3), stems, color=P['color'], lw=P['line'])
             cmpl = self._cmp_mss_lines(cs); self._ms_cmp = []
@@ -3877,7 +3944,7 @@ class PDAApp:
                 self._ms_cmp.append((mzc, itc + o))
             if cmpl:
                 legend(ax, fontsize=P['legend_size'], loc='upper right', handlelength=1.2, borderaxespad=0.6)
-            lo_, hi_ = min([mz.min()] + [c[1].min() for c in cmpl]), max([mz.max()] + [c[1].max() for c in cmpl])
+            lo_, hi_ = min([scan_rng[0]] + [c[1].min() for c in cmpl]), max([scan_rng[1]] + [c[1].max() for c in cmpl])
             x0, x1, y0 = lo_ - 10, hi_ + 10, 0.0
             self._ms_mzrange = (float(lo_), float(hi_))
             if self._mss_x: x0, x1 = self._mss_x
@@ -3899,8 +3966,8 @@ class PDAApp:
             ax.axvline(v, color=eic_cols[i] if i < len(eic_cols) else 'tab:orange', lw=0.8 * STYLE['line_scale'], ls='--')
         minor_ticks(ax)
         ax.set_xlabel('m/z'); ax.set_ylabel('Intensity' + unit)
-        panel_label(f, f'{tm[j]:.2f} min, scan {j + 1}' + (f' (mean of {hi - lo})' if hi - lo > 1 else ''),
-                    G['left'], P['title_size'])
+        panel_label(f, f'{tm[j]:.2f} min, scan {j + 1}' + (f' (mean of {hi - lo})' if hi - lo > 1 else '')
+                    + (f', less background ({nbg} scans)' if bg is not None else ''), G['left'], P['title_size'])
         if self._compose:
             return
         f.canvas.draw(); self.img_mss.value = to_png(f)
@@ -4019,7 +4086,9 @@ class PDAApp:
         """Mass spectrum at the MS cursor (averaged as displayed), in counts."""
         sel, tm, j, lo, hi = self.ms_scan()
         mz, it = self.ms_spectrum(sel[lo:hi])
-        lab = f'{tm[j]:.3f} min' + (f', mean of {hi - lo} scans' if hi - lo > 1 else '')
+        mz, it, bg, nbg = self.ms_clean(self.ds.source, sel, tm, j, mz, it)
+        lab = (f'{tm[j]:.3f} min' + (f', mean of {hi - lo} scans' if hi - lo > 1 else '')
+               + (f', less background of {nbg} scans' if bg is not None else ''))
         return dict(title=f'Mass spectrum, event {self.ev.value + 1}, scan {j + 1}', tag=f'MS_spectrum_{tm[j]:.2f}min',
                     df=self._frame([('m/z', mz), (f'Intensity at {lab} (counts)', it)]))
 
