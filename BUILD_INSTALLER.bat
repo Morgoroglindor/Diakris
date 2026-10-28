@@ -46,7 +46,7 @@ echo [3/5] Building the programs (this is the slow step) ...
 python tools/fetch_baf2sql.py || goto :fail
 python -m PyInstaller --noconfirm --clean --windowed --onedir --name LCViewer --icon lcviewer.ico --paths . ^
   --add-data "lcviewer.ico;." --hidden-import method_advisor --hidden-import advisor_core --hidden-import theme --hidden-import datasources ^
-  --hidden-import bruker_baf --add-binary "vendor/baf2sql/baf2sql_c.dll;vendor/baf2sql" ^
+  --hidden-import bruker_baf --hidden-import bruker_yep --add-binary "vendor/baf2sql/baf2sql_c.dll;vendor/baf2sql" ^
   --add-data "vendor/baf2sql/README.txt;vendor/baf2sql" --add-data "vendor/baf2sql/THIRD-PARTY-LICENSE-README.txt;vendor/baf2sql" ^
   --add-data "vendor/baf2sql/LICENSE;vendor/baf2sql" ^
   --hidden-import rainbow --collect-submodules rainbow ^

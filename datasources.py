@@ -792,24 +792,46 @@ class BafSource(Source):
 
     def __init__(self, path):
         super().__init__(path)
-        import bruker_baf
-        r = bruker_baf.read_baf(self.path)
+        r = self._read()
         if not r['events']:
-            raise ValueError('No spectra in analysis.baf.')
+            raise ValueError(f'No spectra in {self.data_file}.')
         self._set_ms([(t, [(m.astype(np.float32), i.astype(np.float32)) for m, i in sc]) for t, sc in r['events']])
         self.event_labels = r['labels']
         p = r['props']
         self.instrument = ' '.join(x for x in (p.get('InstrumentVendor'), p.get('InstrumentName')) if x)
         self.sample = p.get('SampleName', '')
-        self.format = f'Bruker {p.get("InstrumentName") or ".d"} (BAF)'
+        self.format = self._format(p)
         self.unit_label = 'TIC (counts)'
         self.note = ('MS only: the chromatogram panel shows the TIC (the wavelength axis is a placeholder); '
                      + ', '.join(f'event {k + 1} = {lab}' for k, lab in enumerate(self.event_labels)) + '.')
+
+    data_file = 'analysis.baf'
+
+    def _read(self):
+        import bruker_baf
+        return bruker_baf.read_baf(self.path)
+
+    def _format(self, p):
+        return f'Bruker {p.get("InstrumentName") or ".d"} (BAF)'
 
     def _make_pda(self):
         e = min(self.events); sel = self.events[e]
         t, wl, A = _pseudo_pda([(self.t_min[sel], self.tic[sel].astype(float), None)])
         return t, wl, A
+
+
+class YepSource(BafSource):
+    """Bruker ion-trap .d (amaZon / esquire / HCT) with an Analysis.yep, read by bruker_yep.py (no Bruker library)."""
+    format = 'Bruker ion trap (YEP)'
+    mz_grid = 100                                           # ion trap: spectra averaged on a 0.01 m/z grid
+    data_file = 'Analysis.yep'
+
+    def _read(self):
+        import bruker_yep
+        return bruker_yep.read_yep(self.path)
+
+    def _format(self, p):
+        return 'Bruker ion trap (YEP)'
 
 
 # ======================================================================================================== dispatcher
@@ -833,6 +855,10 @@ def open_data(path):
         import bruker_baf                                  # Bruker's own Baf2Sql library, when it is installed
         if bruker_baf.available():
             return BafSource(path)
+    if k == 'bruker':
+        import bruker_yep                                  # amaZon / esquire / HCT ion traps: Analysis.yep
+        if bruker_yep.is_yep(path):
+            return YepSource(path)
     if k in ('thermo', 'bruker'):
         return ConvertedSource(path, k)
     raise ValueError(f'Not a supported data file or folder: {path}')
