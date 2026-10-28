@@ -129,3 +129,18 @@ def test_main_window_reads_on_worker_thread(qapp, pda_csv, monkeypatch):
     finally:
         viewer_core.app.close(); win.close()
         viewer_core.load_async = viewer_core.on_open = None
+
+
+def test_each_peak_has_its_own_colour(core, pda_csv):
+    from matplotlib.collections import PolyCollection
+    v = core.start(core.Dataset.load(pda_csv)); v.ui()
+    try:
+        fills = [c for c in v.figC.axes[0].collections if isinstance(c, PolyCollection)]
+        cols = {tuple(np.round(fc[:3], 3)) for c in fills for fc in c.get_facecolors()}
+        assert len(v.rows) >= 2 and len(cols) == len(v.rows)                  # one colour per peak
+        assert len(set(v._row_colors)) == len(v.rows)                          # the table swatches match
+        v.pk_colors.value = False
+        fills = [c for c in v.figC.axes[0].collections if isinstance(c, PolyCollection)]
+        assert len({tuple(np.round(fc[:3], 3)) for c in fills for fc in c.get_facecolors()}) == 1
+    finally:
+        v.pk_colors.value = True; v.close()

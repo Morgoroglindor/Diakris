@@ -240,6 +240,16 @@ def spec_similarity(g, v, x, y, lo, hi):
     return float(a @ b / d) if d > 0 else float('nan')
 
 
+# each integrated peak its own colour (Display > Each peak its own colour): distinct, none black or close to the cursor
+PEAK_COLORS = ['#1f77b4', '#ff7f0e', '#2ca02c', '#d62728', '#9467bd', '#8c564b', '#e377c2', '#17becf', '#bcbd22',
+               '#0b5394', '#e6550d', '#31a354']
+
+
+def peak_color(k, fallback):
+    """Colour of the k-th peak (0-based, in retention order) of a trace whose own colour is `fallback`."""
+    return PEAK_COLORS[k % len(PEAK_COLORS)] if STYLE['peak_colors'] else fallback
+
+
 STYLE_DEFAULT = dict(
     font=FONT, font_size=10.0, label_size=11.0, title_size=11.0, legend_size=8.0, annot_size=7.5,
     line_scale=1.0, axes_width=1.0, tick_dir='in', mirror=True, minor=True, grid=False,
@@ -247,7 +257,7 @@ STYLE_DEFAULT = dict(
     chrom_w=9.4, fig_h=4.4, spec_aspect=1.18, ms_h=3.4, heat_h=2.3, unit='in',
     accent='#8C2155', ink='#222222', ms_color='#000000',
     palette=list(PALETTES['Tableau (default)']), pins=list(PIN_PALETTES['Default']),
-    cmap='viridis', fill_alpha=0.3,
+    cmap='viridis', fill_alpha=0.3, peak_colors=True,
     spec={}, mss={}, grad=dict(GRAD_DEFAULT), refs=[], refs_opts=dict(REF_OPTS))                                         # per-plot settings of the UV-Vis and mass spectra (see PANEL_KEYS)
 STYLE_PRESETS = {                                           # applied on top of the default style
     'Default (screen)': {},
@@ -680,6 +690,7 @@ class PDAApp:
         self.show_live = w.Checkbox(True, description='Show live channel', indent=False, layout=px(150))
         self.mode = w.Dropdown(options=['overlay', 'normalize', 'stack'], value='overlay', layout=px(120))
         self.labels = w.Checkbox(True, description='Label peaks', indent=False, layout=px(110))
+        self.pk_colors = w.Checkbox(STYLE['peak_colors'], description='Each peak its own colour', indent=False, layout=px(190))
         # ---- baseline + polarity (stored with each channel when you press 'Add channel')
         self.blm = w.Dropdown(options=['none', 'asls'], value='asls', layout=px(255), **D('Baseline'))
         self.lam = w.FloatSlider(value=7, min=3, max=10, step=0.5, continuous_update=False, readout_format='.1f',
@@ -956,7 +967,7 @@ class PDAApp:
              note('The “live” trace (black, white on the dark theme) follows these controls. Add channel keeps it, together with the '
                   'baseline and peak settings, as a coloured trace.')],
             [row(self.btn_addch, self.btn_rmch, self.btn_clrch), self.chsel,
-             row(self.show_live, self.labels, w.Label('Display'), self.mode)]))
+             row(self.show_live, self.labels, self.pk_colors, w.Label('Display'), self.mode)]))
         baseline = page(row(self.blm, self.pol), self.lam, self.pasym, self.show_bl,
                         note('asls fits a smooth baseline under the trace: higher smoothness gives a stiffer line, '
                              'lower p makes it follow the lower envelope.'))
@@ -1926,6 +1937,7 @@ class PDAApp:
             compute += [self.ev, self.tic_on, self.eic_txt, self.eic_tol]
         for c in compute:
             c.observe(S(lambda ch: self.refresh()), 'value')
+        self.pk_colors.observe(S(lambda ch: self._set_peak_colors(ch['new'])), 'value')
         for c in (self.mode, self.show_bl, self.labels) + ((self.ms_norm,) if self.ms_ok else ()):
             c.observe(S(lambda ch: self.redraw()), 'value')
         if self.ms_ok:
@@ -2471,7 +2483,7 @@ class PDAApp:
                 ('st_tick', 'tick_dir'), ('st_mirror', 'mirror'), ('st_minor', 'minor'), ('st_grid', 'grid'),
                 ('st_titles', 'titles'), ('st_legends', 'legends'), ('st_bands', 'bands'), ('st_asp', 'spec_aspect'),
                 ('st_accent', 'accent'), ('st_ink', 'ink'), ('st_cmap', 'cmap'),
-                ('st_alpha', 'fill_alpha'), ('st_unit', 'unit'))
+                ('st_alpha', 'fill_alpha'), ('st_unit', 'unit'), ('pk_colors', 'peak_colors'))
     _STYLE_LEN = (('st_cw', 'chrom_w'), ('st_h', 'fig_h'), ('st_msh', 'ms_h'), ('st_hh', 'heat_h'))     # inches in STYLE
 
     def _ucf(self):
@@ -2641,7 +2653,7 @@ class PDAApp:
     def _on_style_preset(self, ch):
         if self._slock or not ch['new']:
             return
-        keep = {k: STYLE[k] for k in ('font', 'unit', 'accent', 'ink', 'ms_color', 'palette', 'pins', 'cmap', 'fill_alpha', 'grad', 'refs', 'refs_opts')}
+        keep = {k: STYLE[k] for k in ('font', 'unit', 'accent', 'ink', 'ms_color', 'palette', 'pins', 'cmap', 'fill_alpha', 'peak_colors', 'grad', 'refs', 'refs_opts')}
         keep.update({p: {k: v for k, v in STYLE[p].items() if k in ('color', 'raw_color', 'label_color')} for p in ('spec', 'mss')})
         self._slock = True; self.st_preset.value = ''; self._slock = False
         self.set_style(dict(STYLE_DEFAULT, **keep, **STYLE_PRESETS[ch['new']]), f"Preset “{html.escape(ch['new'])}” applied (colours and font kept).")
@@ -3614,19 +3626,20 @@ class PDAApp:
                 seen += [r['y_raw'][vis] * s + o, r['bl'][vis] * s + o]
             ax.plot(self.ds.t, y * s + o, color=col, lw=0.9 * LW, label=r['label'])
             seen.append(y[vis] * s + o)
-            pk = _pk.setdefault(i, (col, [], [], []))
-            for q in r['peaks']:
-                yq, bq = q['ys'] * s + o, q['base'] * s + o
+            pk = _pk.setdefault(i, ([], [], [], []))
+            for k, q in enumerate(r['peaks']):
+                yq, bq = q['ys'] * s + o, q['base'] * s + o; pc = peak_color(k, col)
+                pk[0].append(pc)
                 pk[1].append(np.column_stack([np.r_[q['ts'], q['ts'][::-1]], np.r_[yq, bq[::-1]]]))
                 pk[2].append(np.column_stack([q['ts'], bq])); pk[3].append('--' if q['src'] == 'auto' else ':')
                 if v0 <= q['rt'] <= v1:
                     neg = q.get('sign', 1) < 0
-                    marks.append((abs(q['height']) * s, q['rt'], (q['ys'].min() if neg else q['ys'].max()) * s + o, col, neg))
+                    marks.append((abs(q['height']) * s, q['rt'], (q['ys'].min() if neg else q['ys'].max()) * s + o, pc, neg))
         if not fast:
-            for col_, polys, segs, lss in _pk.values():
+            for cols_, polys, segs, lss in _pk.values():
                 if polys:
-                    ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=FA, linewidths=0))
-                    ax.add_collection(LineCollection(segs, colors=col_, linewidths=0.8 * LW, linestyles=lss))
+                    ax.add_collection(PolyCollection(polys, facecolors=cols_, alpha=FA, linewidths=0))
+                    ax.add_collection(LineCollection(segs, colors=cols_, linewidths=0.8 * LW, linestyles=lss))
         for run, t2, y2 in self._cmp_pda_lines(mode, span):    # other runs, at the live channel
             ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=run['lw'] * LW, label=run['name'], zorder=1.9)
         lab = self.labels.value and bool(marks)
@@ -3864,15 +3877,16 @@ class PDAApp:
                 ax.plot(r['t'], r['bl'] * s, color='0.45', lw=0.9 * STYLE['line_scale'], ls='-.')
                 seen += [r['y_raw'][vis] * s, r['bl'][vis] * s]
             ax.plot(r['t'], y * s, color=col, lw=0.8 * STYLE['line_scale'], label=r['label']); seen.append(y[vis] * s)
-            pk = _pk.setdefault(r['label'], (col, []))
-            for q in r['peaks']:
+            pk = _pk.setdefault(r['label'], ([], []))
+            for k, q in enumerate(r['peaks']):
+                pc = peak_color(k, col); pk[0].append(pc)
                 pk[1].append(np.column_stack([np.r_[q['ts'], q['ts'][::-1]], np.r_[q['ys'] * s, (q['base'] * s)[::-1]]]))
                 if v0 <= q['rt'] <= v1:
-                    marks.append((q['height'] * s, q['rt'], q['ys'].max() * s, col, False))
+                    marks.append((q['height'] * s, q['rt'], q['ys'].max() * s, pc, False))
         if not fast:
-            for col_, polys in _pk.values():
+            for cols_, polys in _pk.values():
                 if polys:
-                    ax.add_collection(PolyCollection(polys, facecolors=col_, alpha=STYLE['fill_alpha'], linewidths=0))
+                    ax.add_collection(PolyCollection(polys, facecolors=cols_, alpha=STYLE['fill_alpha'], linewidths=0))
         for run, label, t2, y2 in self._cmp_ms_lines(norm, cs):
             ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=0.8 * run['lw'] * STYLE['line_scale'],
                     label=f"{run['name']}: {label}", zorder=1.9)
@@ -3976,6 +3990,10 @@ class PDAApp:
         self._export_preview()
 
     # ----------------------------------------------------------------------- table
+    def _set_peak_colors(self, on):
+        STYLE['peak_colors'] = bool(on)
+        self.redraw(); self.draw_ms_chrom(); self.table_box.value = self.table_html()
+
     def table(self):
         rows = self.rows + self.ms_rows
         colors = {r['label']: mcolors.to_hex(self.color(r['channel'])) for r in self.res}
@@ -3985,7 +4003,7 @@ class PDAApp:
         n = {}; out = []; self._row_colors = []
         for q in rows:
             n[q['ch']] = n.get(q['ch'], 0) + 1
-            self._row_colors.append(colors.get(q['ch'], INK))
+            self._row_colors.append(peak_color(n[q['ch']] - 1, colors.get(q['ch'], INK)))
             out.append({'channel': q['ch'].replace(' [live]', ''), 'unit': q['unit'], '#': n[q['ch']], 'source': q['src'],
                         'RT (min)': round(q['rt'], 3), 'start (min)': round(q['start'], 3), 'end (min)': round(q['end'], 3),
                         'height': round(q['height'], 3), 'area (unit*min)': round(q['area_min'], 4),
