@@ -37,8 +37,23 @@ DATA_FILTER = ('Chromatography data (*.lcd *.cdf *.mzML *.raw *.dx *.csv *.txt *
 
 
 # ================================================================================================== recognising paths
+def data_root(path):
+    """A file picked inside a vendor data folder (e.g. analysis.baf in a Bruker .d, or a file of a Waters .raw) stands for
+    that folder: the folder is what the readers open."""
+    p = os.path.normpath(path)
+    if os.path.isfile(p):
+        parent = os.path.dirname(p)
+        if parent.lower().endswith(('.d', '.raw')) and _kind(parent) is not None and _kind(p) in (None, 'ascii'):
+            return parent
+    return p
+
+
 def kind_of(path):
     """'lcd' | 'agilent' | 'waters' | 'bruker' | 'dx' | 'thermo' | 'andi' | 'mzml' | 'labsolutions' | 'ascii' | None."""
+    return _kind(data_root(path))
+
+
+def _kind(path):
     p = os.path.normpath(path)
     low = p.lower()
     if os.path.isdir(p):
@@ -800,7 +815,7 @@ class BafSource(Source):
 # ======================================================================================================== dispatcher
 def open_data(path):
     """Open any supported file / folder; returns an object with the LCDFile interface."""
-    path = os.path.normpath(path)
+    path = data_root(path)
     k = kind_of(path)
     if k == 'lcd':
         return LCDFile(path)

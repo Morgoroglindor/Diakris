@@ -56,3 +56,14 @@ def test_real_baf_folder(folder):
         assert len(t) == len(src.events[min(src.events)]) and np.all(np.diff(t) >= 0)
         mz = np.concatenate([m for m, _i in src.scans[:20] if len(m)])
         assert np.abs(mz - np.round(mz, 1)).max() > 0.01                     # high-resolution m/z values
+
+
+def test_a_file_picked_inside_a_d_folder_stands_for_the_folder(tmp_path):
+    import datasources as ds
+    d = tmp_path / 'run.d'; d.mkdir(); (d / 'analysis.baf').write_bytes(b'x'); (d / 'calib.bin').write_bytes(b'x')
+    (d / 'method.m').mkdir(); (d / 'method.m' / 'submethods.xml').write_text('<x/>')
+    for f in ('analysis.baf', 'calib.bin'):
+        assert ds.data_root(str(d / f)) == str(d) and ds.kind_of(str(d / f)) == 'bruker'
+    assert ds.kind_of(str(d / 'method.m' / 'submethods.xml')) is None             # only the .d folder's own files
+    other = tmp_path / 'plain'; other.mkdir(); (other / 'x.csv').write_text('t,y\n')
+    assert ds.data_root(str(other / 'x.csv')) == str(other / 'x.csv')
