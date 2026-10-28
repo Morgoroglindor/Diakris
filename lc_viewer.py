@@ -22,6 +22,7 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 
 import applog
 import datasources
+import qtwidgets
 import theme
 import viewer_core as core
 from version import __version__
@@ -67,7 +68,10 @@ class LoadThread(QtCore.QThread):
 
 
 class MainWindow(QtWidgets.QMainWindow):
-    def __init__(self, path):
+    # commands that need an open file: disabled on the start page
+    VIEWER_ACTS = ('browse', 'prev', 'next', 'export', 'figures', 'advisor', 'reset')
+
+    def __init__(self, path=None):
         super().__init__()
         theme.register_window(self)                             # styled before it fills up: the first pass is cheap
         self.setAcceptDrops(True)
@@ -88,14 +92,16 @@ class MainWindow(QtWidgets.QMainWindow):
         core.load_async = self._load_async
         theme.listeners.append(core.refresh_theme)
         theme.listeners.append(self._retheme)
-        self.load_first(path)
+        self.show_start()
+        if path:
+            self.load_first(path)
 
     # ------------------------------------------------------------------------------------------ actions, menu, toolbar
     def _actions(self):
         """The commands, shared by the menu, the toolbar and the keyboard: (text, icon, shortcut, tooltip, slot)."""
         V = lambda name, *a: (lambda: getattr(core.app, name)(*a))
         spec = dict(
-            open=('&Open data file…', 'open', QtGui.QKeySequence.StandardKey.Open, 'Open a data file (Ctrl+O)', V('native_open')),
+            open=('&Open data file…', 'open', QtGui.QKeySequence.StandardKey.Open, 'Open a data file (Ctrl+O)', self.open_dialog),
             folder=('Open Agilent .D / Waters .&raw folder…', None, 'Ctrl+Shift+O', None, self.open_folder),
             browse=('&Browse folder', 'browse', 'Ctrl+B', 'Show / hide the file list of this folder (Ctrl+B)',
                     V('toggle_browser')),
@@ -142,9 +148,10 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')                # in a text field these keys keep their usual meaning
+        self.nav_acts = []
         for label, key, fn in (('Previous time point', 'Ctrl+Left', lambda: core.app.btn_b1.qw.click()),
                                ('Next time point', 'Ctrl+Right', lambda: core.app.btn_f1.qw.click())):
-            a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(fn)
+            a = nm.addAction(label); a.setShortcut(key); a.triggered.connect(fn); self.nav_acts.append(a)
         nm.addAction(A['reset'])
         nm.addSeparator(); nm.addAction(A['prev']); nm.addAction(A['next'])
         vm = self.menuBar().addMenu('&View')
@@ -285,24 +292,80 @@ class MainWindow(QtWidgets.QMainWindow):
             fail(ex); return
         done(ds)
 
+    # ------------------------------------------------------------------------------------------ start page
+    def show_start(self):
+        """The window without a file: a short start page (Open, Open folder, recent files, drop hint)."""
+        page = QtWidgets.QWidget()
+        outer = QtWidgets.QVBoxLayout(page); outer.addStretch(2)
+        card = QtWidgets.QWidget(); card.setObjectName('pdaCard'); card.setMaximumWidth(560)
+        lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(36, 30, 36, 30); lay.setSpacing(10)
+        title = QtWidgets.QLabel(APP_NAME); title.setObjectName('pdaStartTitle')
+        sub = QtWidgets.QLabel('Open a data file to start: Shimadzu .lcd, Agilent .D, Waters .raw, mzML, ANDI .cdf, '
+                               'LabSolutions ASCII or CSV / TXT tables. You can also drag a file onto this window.')
+        sub.setObjectName('pdaStartSub'); sub.setWordWrap(True)
+        lay.addWidget(title); lay.addWidget(sub); lay.addSpacing(8)
+        row = QtWidgets.QHBoxLayout()
+        b_open = QtWidgets.QPushButton('Open data file…'); qtwidgets.style_role(b_open, 'pdaPrimary')
+        b_open.clicked.connect(self.open_dialog)
+        b_dir = QtWidgets.QPushButton('Open .D / .raw folder…'); b_dir.clicked.connect(self.open_folder)
+        row.addWidget(b_open); row.addWidget(b_dir); row.addStretch(1)
+        lay.addLayout(row)
+        recent = [p for p in recent_files() if os.path.exists(p)]
+        if recent:
+            lay.addSpacing(10)
+            h = QtWidgets.QLabel('Recent'); h.setObjectName('pdaH'); lay.addWidget(h)
+            for p in recent:
+                b = QtWidgets.QPushButton(os.path.basename(p.rstrip('/' + os.sep)))
+                b.setToolTip(p); b.setFlat(True)
+                b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
+                b.setStyleSheet('text-align: left; padding-left: 6px;')
+                b.clicked.connect(lambda _c=False, p=p: self.open_path(p))
+                lay.addWidget(b)
+        mid = QtWidgets.QHBoxLayout(); mid.addStretch(1); mid.addWidget(card, 3); mid.addStretch(1)
+        outer.addLayout(mid); outer.addStretch(3)
+        self.scroll.setWidget(page)
+        self.setWindowTitle(APP_NAME)
+        self._viewer_acts(False)
+
+    def _viewer_acts(self, on):
+        for k in self.VIEWER_ACTS:
+            self.acts[k].setEnabled(on)
+        for a in self.nav_acts:
+            a.setEnabled(on)
+
+    def open_dialog(self):
+        if core.app is not None:
+            core.app.native_open(); return
+        last = next(iter(recent_files()), '')
+        p = pick_file(self, os.path.dirname(last) if last else '')
+        if p:
+            self.open_path(p)
+
+    def open_path(self, path):
+        """Open a file or data folder: in the viewer when one is showing, else the first file of this window."""
+        path = os.path.abspath(path)
+        if core.app is not None:
+            core.app.open_file(path, keep=core.app.fb_keep.value)
+        else:
+            self.load_first(path)
+
     def load_first(self, path):
-        while True:
-            try:
-                ds = self._read(path)
-                QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
-                try:                                      # building the plots of the first file still takes a moment
-                    viewer = core.start(ds)
-                    self.scroll.setWidget(viewer.ui().qw)
-                finally:
-                    QtWidgets.QApplication.restoreOverrideCursor()
-                self._opened(viewer.ds.source)
-                return
-            except Exception as ex:                       # unreadable file: let the user pick another one
-                core.log.warning('Could not open %s', path, exc_info=True)
-                QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open\n{path}\n\n{type(ex).__name__}: {ex}')
-                path = pick_file(self)
-                if not path:
-                    sys.exit(1)
+        """The first file of the window; an unreadable one leaves the start page up (with a message)."""
+        try:
+            ds = self._read(path)
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            try:                                          # building the plots of the first file still takes a moment
+                viewer = core.start(ds)
+                self.scroll.setWidget(viewer.ui().qw)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+            self._viewer_acts(True)
+            self._opened(viewer.ds.source)
+            return True
+        except Exception as ex:
+            core.log.warning('Could not open %s', path, exc_info=True)
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open\n{path}\n\n{type(ex).__name__}: {ex}')
+            return False
 
     def _opened(self, source):
         self.setWindowTitle(f'{os.path.basename(source.path.rstrip("/" + os.sep))} - {APP_NAME}')
@@ -316,7 +379,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, p in enumerate(paths):
             a = self.recent_menu.addAction(f'&{i + 1}  {os.path.basename(p.rstrip("/" + os.sep))}')
             a.setToolTip(p); a.setStatusTip(p)
-            a.triggered.connect(lambda _c=False, p=p: core.app.open_file(p, keep=core.app.fb_keep.value))
+            a.triggered.connect(lambda _c=False, p=p: self.open_path(p))
         if not paths:
             self.recent_menu.addAction('(none yet)').setEnabled(False)
         else:
@@ -329,10 +392,11 @@ class MainWindow(QtWidgets.QMainWindow):
         super().closeEvent(e)
 
     def open_folder(self):
-        p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open an Agilent .D or Waters .raw folder', core.app._fb_folder)
+        start = core.app._fb_folder if core.app is not None else os.path.dirname(next(iter(recent_files()), ''))
+        p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open an Agilent .D or Waters .raw folder', start)
         if p:
             if datasources.is_data_path(p):
-                core.app.open_file(os.path.abspath(p), keep=core.app.fb_keep.value)
+                self.open_path(p)
             else:
                 QtWidgets.QMessageBox.information(self, APP_NAME, 'That folder is not an Agilent .D or Waters .raw data folder.')
 
@@ -344,7 +408,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
             if datasources.is_data_path(p):
-                core.app.open_file(p, keep=core.app.fb_keep.value)
+                self.open_path(p)
                 break
 
 
@@ -382,13 +446,8 @@ def main(argv=None):
         argv.remove('--advisor')
         return method_advisor.main(argv)
     app = make_app(argv)
-    path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)
-    if path is None:
-        last = next(iter(recent_files()), '')
-        path = pick_file(start_dir=os.path.dirname(last) if last else '')
-        if not path:
-            return 0
-    win = MainWindow(os.path.abspath(path))
+    path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)     # none: the window opens on its start page
+    win = MainWindow(os.path.abspath(path) if path else None)
     win.show()
     return app.exec()
 

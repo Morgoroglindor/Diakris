@@ -104,3 +104,32 @@ def test_main_window_toolbar_status_bar_and_header(qapp, pda_csv):
     finally:
         core.app.close(); win.close()
         core.HOSTED = False; core.load_async = core.on_open = None
+
+
+def test_window_opens_blank_then_loads_a_file(qapp, pda_csv, monkeypatch):
+    import lc_viewer, viewer_core as core
+    monkeypatch.setattr(core, 'app', None)
+    asked = []
+    monkeypatch.setattr(lc_viewer, 'pick_file', lambda *a, **k: asked.append(1) or '')
+    win = lc_viewer.MainWindow()                                        # no file: start page, no dialog
+    try:
+        assert not asked and core.app is None and not win.acts['export'].isEnabled() and win.acts['open'].isEnabled()
+        win.open_path(pda_csv)
+        assert core.app is not None and win.acts['export'].isEnabled() and 'run1' in win.windowTitle()
+    finally:
+        if core.app is not None:
+            core.app.close()
+        win.close()
+
+
+def test_unreadable_first_file_keeps_the_start_page(qapp, tmp_path, monkeypatch):
+    import lc_viewer, viewer_core as core
+    from PyQt6 import QtWidgets
+    monkeypatch.setattr(core, 'app', None)
+    monkeypatch.setattr(QtWidgets.QMessageBox, 'critical', lambda *a, **k: None)
+    bad = tmp_path / 'bad.csv'; bad.write_text('nothing\n', encoding='utf-8')
+    win = lc_viewer.MainWindow(str(bad))
+    try:
+        assert core.app is None and not win.acts['export'].isEnabled()
+    finally:
+        win.close()

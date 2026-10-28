@@ -17,7 +17,8 @@ Files
 
 Log file: %APPDATA%\LCViewer\lcviewer.log (errors with their tracebacks; an unexpected error also shows a dialog).
 Version: change __version__ in version.py; BUILD_INSTALLER.bat writes it into the installer.
-Open files with Ctrl+O, the buttons at the top right, or by dragging an .lcd onto the window.
+The viewer starts on a blank start page (Open data file, Open .D / .raw folder, recent files); a file given on the command
+line opens directly. Open files with Ctrl+O, the toolbar, or by dragging a file onto the window.
 pda_style.json (Display tab > Save style) is read from the folder of the program.
 
 Method advisor (method_advisor.py, advisor_core.py)

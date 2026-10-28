@@ -283,6 +283,8 @@ QWidget#pdaNav {{ background: {alt}; border: 1px solid {rule}; border-radius: 6p
 QScrollArea#pdaScroll {{ background: {base}; border: 1px solid {rule}; border-radius: 6px; }}
 QWidget#pdaScrollInner {{ background: {base}; }}
 QPlainTextEdit#pdaOutput {{ color: {err}; }}
+QLabel#pdaStartTitle {{ font-size: 20pt; font-weight: 600; color: {text}; }}
+QLabel#pdaStartSub {{ font-size: 10.5pt; color: {muted}; }}
 QLabel#pdaH {{ font-size: 10.5pt; font-weight: 600; color: {text}; border: 0px solid transparent;
               border-left: 3px solid {a}; padding: 1px 0 1px 8px; }}
 QPushButton[pdaPrimary="true"] {{ background: {a}; color: white; border: 1px solid {a}; }}
