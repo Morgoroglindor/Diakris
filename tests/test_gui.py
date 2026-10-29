@@ -64,6 +64,17 @@ def test_icons_render(qapp):
     for name in icons._DRAW:
         ic = icons.icon(name)
         assert not ic.isNull() and not ic.pixmap(18, 18).isNull(), name
+    for name in ('folder', 'parent', 'data'):
+        assert not icons.list_icon(name).isNull(), name
+
+
+def test_file_list_rows_get_icons(qapp):
+    import qtwidgets as w
+    s = w.Select(options=[])
+    s.icon_for = lambda v: None if v == 'plain' else __import__('icons').list_icon('folder' if v == 'dir' else 'data')
+    s.options = [('a folder', 'dir'), ('a file', 'file'), ('no icon', 'plain')]
+    got = [not s._lw.item(i).icon().isNull() for i in range(3)]
+    assert got == [True, True, False]
 
 
 def test_labels_are_never_clipped(qapp):

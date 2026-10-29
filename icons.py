@@ -4,6 +4,9 @@ icons.py - the toolbar icons, drawn as simple line glyphs in the theme's text co
     icons.icon('open')      QIcon at 1x and 2x, with a matching disabled variant; call again after a theme change
 
 Names: open, browse, prev, next, export, figure, advisor, theme, help. Each is drawn on an 18 x 18 grid.
+
+    icons.list_icon('folder')   the file list's icons: folder / parent (filled yellow folder, the parent one with an
+                                up arrow) and data (a small chromatogram), so folders stand out from data files
 """
 from PyQt6.QtCore import QPointF, QRectF, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
@@ -71,6 +74,42 @@ def _help(p):
 
 _DRAW = dict(open=_open, browse=_browse, prev=_prev, next=_next, export=_export, figure=_figure, advisor=_advisor,
              theme=_theme, help=_help)
+
+
+FOLDER_FILL, FOLDER_EDGE = '#F2B53A', '#B97E12'           # a classic yellow folder: reads on light and dark lists
+
+
+def _folder(p, up=False):
+    back = _path((1.5, 4.2), (1.5, 15), (16.5, 15), (16.5, 5.8), (8.4, 5.8), (6.8, 3.6), (2.2, 3.6), close=True)
+    front = _path((1.5, 7.6), (16.5, 7.6), (16.5, 15), (1.5, 15), close=True)
+    p.fillPath(back, QColor(FOLDER_EDGE).lighter(125)); p.fillPath(front, QColor(FOLDER_FILL))
+    pen = QPen(QColor(FOLDER_EDGE), 1.0); pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.setPen(pen)
+    p.drawPath(back); p.drawLine(QPointF(1.5, 7.6), QPointF(16.5, 7.6))
+    if up:                                                 # parent folder: an arrow pointing up
+        pen = QPen(QColor('#5A3B00'), 1.5); pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.setPen(pen)
+        p.drawLine(QPointF(9, 13.4), QPointF(9, 9.2)); p.drawPath(_path((6.8, 11.2), (9, 9.0), (11.2, 11.2)))
+
+
+def _data(p):                                              # a data file: a small chromatogram
+    p.drawPath(_path((1.5, 15), (16.5, 15)))
+    p.drawPath(_path((1.5, 14.2), (4, 13.8), (5.5, 6), (7, 13.6), (9.5, 13.4), (11, 3), (12.6, 13.2), (16.5, 13.8)))
+
+
+def list_icon(name):
+    """Icons for the file list: 'folder', 'parent' (in colour) and 'data' (in the theme's accent text colour)."""
+    ic = QIcon()
+    for scale in (1, 2):
+        pm = QPixmap(18 * scale, 18 * scale); pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm); p.setRenderHint(QPainter.RenderHint.Antialiasing); p.scale(scale, scale)
+        if name == 'data':
+            pen = QPen(QColor(theme.T['accent_fg']), 1.4); pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin); p.setPen(pen); _data(p)
+        else:
+            _folder(p, up=name == 'parent')
+        p.end(); pm.setDevicePixelRatio(scale)
+        ic.addPixmap(pm)
+    return ic
 
 
 def _pixmap(name, color, scale):

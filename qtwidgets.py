@@ -1315,6 +1315,7 @@ class Select(Widget):
         q.setSizePolicy(_POL.Expanding, _POL.Preferred)
         self._lw, self._dbl = q, []
         self._raw, self._pairs = (), []
+        self.icon_for = None                                # optional: value -> QIcon (or None) for each row
         self._value = () if self._multi else None
         q.itemSelectionChanged.connect(self._on_sel)
         q.itemDoubleClicked.connect(lambda _it: [cb() for cb in list(self._dbl)])
@@ -1330,8 +1331,9 @@ class Select(Widget):
         self._raw, self._pairs = tuple(options), _opts(options)
         self._lw.blockSignals(True)
         self._lw.clear()
-        for lab, _ in self._pairs:
-            self._lw.addItem(lab)
+        for lab, val in self._pairs:
+            ic = self.icon_for(val) if self.icon_for else None
+            self._lw.addItem(QtWidgets.QListWidgetItem(ic, lab) if ic is not None else QtWidgets.QListWidgetItem(lab))
         self._lw.blockSignals(False)
         self._value = () if self._multi else None
 

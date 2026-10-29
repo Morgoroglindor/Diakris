@@ -12,6 +12,8 @@ import io, logging, os, re, sys
 import numpy as np, pandas as pd
 import matplotlib
 matplotlib.use('Agg')
+import icons
+from PyQt6 import QtCore
 import qtwidgets as w
 import theme
 from matplotlib.figure import Figure
@@ -806,6 +808,9 @@ class PDAApp:
         self.fb_path = w.Text(value=os.path.dirname(os.path.abspath(self.ds.source.path)), continuous_update=False,
                               layout=grow(), **D('Folder', 60))
         self.fb_list = w.Select(options=[], rows=8, layout=w.Layout(width='100%'))
+        self.fb_list.icon_for = self._fb_icon                # yellow folders, a chromatogram glyph for data files
+        self.fb_list._lw.setIconSize(QtCore.QSize(20, 20))
+        self._fb_icons = {}
         self.fb_keep = w.Checkbox(True, description='Keep channels and settings', indent=False, layout=px(210))
         self.fb_open = w.Button(description='Open', layout=px(90))
         self.fb_close = w.Button(description='Close', layout=px(80))
@@ -2235,9 +2240,9 @@ class PDAApp:
         opts, kind = [], {}
         parent = os.path.dirname(folder)
         if parent != folder:
-            opts.append(('..  (parent folder)', parent)); kind[parent] = 'dir'
+            opts.append(('..  (parent folder)', parent)); kind[parent] = 'parent'
         for p in dirs:
-            opts.append((f'▸ {os.path.basename(p)}', p)); kind[p] = 'dir'
+            opts.append((os.path.basename(p), p)); kind[p] = 'dir'
         for p in files:
             m, sz = stats[p]; stamp = time.strftime('%d %b %Y %H:%M', time.localtime(m)) if m else ''
             opts.append((f"{os.path.relpath(p, folder)}   ({sz / 1e6:.1f} MB, {stamp})" + ('   open now' if p == cur else ''), p))
@@ -2282,11 +2287,20 @@ class PDAApp:
             log.debug('No .lcd summary for %s', path, exc_info=True)
         return f"<span class='pda-note'><b>{html.escape(os.path.basename(path))}</b> &ndash; " + ' &middot; '.join(bits) + '</span>'
 
+    def _fb_icon(self, path):
+        name = {'dir': 'folder', 'parent': 'parent', 'file': 'data'}.get(self._fb_kind.get(path))
+        if name is None:
+            return None
+        key = (name, theme.T['name'])
+        if key not in self._fb_icons:
+            self._fb_icons[key] = icons.list_icon(name)
+        return self._fb_icons[key]
+
     def _on_fb_select(self, ch):
         if self._lock or ch['new'] is None:
             return
         kind = self._fb_kind.get(ch['new'])
-        if kind == 'dir':
+        if kind in ('dir', 'parent'):
             self.fb_path.value = ch['new']                   # navigates (list_folder runs on the path change)
         elif kind == 'file':
             self.fb_info.value = self.file_info(ch['new'])
