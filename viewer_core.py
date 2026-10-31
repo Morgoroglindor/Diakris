@@ -4186,9 +4186,11 @@ class PDAApp:
             return
         src = self.ds.source; pol = self._ev_polarity(self.ev.value) or '+'; tol = 0.3 if hr else 0.01
         notes = annotate_ions(mz, it, pol, tol)
-        for i, txt in notes.items():
-            if vis[i]:
-                ax.annotate(txt, (mz[i], it[i]), xytext=(0, 14), textcoords='offset points', rotation=90, ha='center', va='bottom',
+        x0, x1 = ax.get_xlim(); shown = []                   # on the plot only the strongest, never crowded; the tab lists all
+        for i in sorted((i for i in notes if vis[i] and not notes[i].startswith('M+1')), key=lambda i: -it[i]):
+            if len(shown) < 6 and all(abs(mz[i] - m) > 0.04 * (x1 - x0) for m in shown):
+                shown.append(mz[i])
+                ax.annotate(notes[i], (mz[i], it[i]), xytext=(0, 14), textcoords='offset points', rotation=90, ha='center', va='bottom',
                             fontsize=max(P['annot_size'] - 1.5, 5), color='#555555', annotation_clip=True)
         lines = [f'{mz[i]:.{1 if hr else 4}f}: {html.escape(txt)}' for i, txt in sorted(notes.items(), key=lambda kv: mz[kv[0]])]
         pairs = []
