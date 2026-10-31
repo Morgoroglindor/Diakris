@@ -107,7 +107,10 @@ Supported data (datasources.py; the viewer and the method advisor open them all)
   Bruker .d with Analysis.yep    amaZon / esquire / HCT ion traps (older storage): read directly, no Bruker library
                                  (bruker_yep.py, format decoded here). MS only, centroided line spectra, one event per
                                  MS level and polarity (e.g. MS1 +, MS2 +, MS1 -, MS2 -); the chromatogram panel shows the
-                                 TIC. Scan times assume a 64 us clock (matches the run length). Tested on an amaZon run.
+                                 TIC, or the UV channels when the folder has HyStar's .unt file (also for analysis.baf). Scan
+                                 times assume a 64 us clock: last scan 30.11 min in 30.12 min runs; not checked against
+                                 DataAnalysis. Runs with fewer than 8 scans (infusion) open with a placeholder chromatogram.
+                                 Tested on 70 amaZon / esquire / HCT folders, all read.
   Thermo .raw, Bruker .d         vendor formats: converted automatically through ProteoWizard msconvert or ThermoRawFileParser
                                  when installed (msconvert on PATH, or ThermoRawFileParser.exe next to the program); Bruker
                                  timsTOF falls back to the TIC from analysis.tdf. NOT TESTED (no sample files here).

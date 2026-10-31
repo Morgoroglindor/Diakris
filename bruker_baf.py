@@ -73,8 +73,12 @@ def read_baf(folder):
     con = sqlite3.connect(f'file:{buf.value.decode("utf-8")}?mode=ro', uri=True)
     try:
         keys = con.execute('SELECT Id, Polarity, ScanMode, MsLevel FROM AcquisitionKeys ORDER BY Id').fetchall()
-        rows = con.execute('SELECT Rt, AcquisitionKey, LineMzId, LineIntensityId, ProfileMzId, ProfileIntensityId '
+        rows = con.execute('SELECT Rt, AcquisitionKey, LineMzId, LineIntensityId, ProfileMzId, ProfileIntensityId, Id '
                            'FROM Spectra ORDER BY Rt').fetchall()
+        try:                                                 # MSn: the isolated m/z of the last stage of each spectrum
+            steps = dict(con.execute('SELECT TargetSpectrum, Mass FROM Steps ORDER BY Number').fetchall())
+        except sqlite3.Error:
+            steps = {}
         props = dict(con.execute('SELECT Key, Value FROM Properties').fetchall())
     finally:
         con.close()
@@ -91,8 +95,8 @@ def read_baf(folder):
             raise _error(d, 'array read')
         return a
     try:
-        per = {kid: ([], []) for kid, *_ in keys}
-        for rt, key, lmz, lint, pmz, pint in rows:
+        per = {kid: ([], [], []) for kid, *_ in keys}
+        for rt, key, lmz, lint, pmz, pint, sid in rows:
             if lmz is not None and lint is not None:
                 mz, it = read(lmz), read(lint)
             elif pmz is not None and pint is not None:               # no line spectrum: keep the profile's local maxima
@@ -101,15 +105,17 @@ def read_baf(folder):
                 mz, it = mz[pk], it[pk]
             else:
                 mz, it = np.zeros(0), np.zeros(0)
-            per.setdefault(key, ([], []))
+            per.setdefault(key, ([], [], []))
             per[key][0].append(rt / 60.0); per[key][1].append((mz, it))
+            m = steps.get(sid)
+            per[key][2].append(float(m) if m else float('nan'))
     finally:
         d.baf2sql_array_close_storage(h)
-    events, labels = [], []
+    events, labels, pres = [], [], []
     for kid, pol, scan, lev in keys:
-        tt, sc = per.get(kid, ([], []))
+        tt, sc, pre = per.get(kid, ([], [], []))
         if not sc:
             continue
-        events.append((np.array(tt), sc))
+        events.append((np.array(tt), sc)); pres.append(pre)
         labels.append(f"MS{lev + 1 if lev is not None else 1} {'+' if not pol else '-'}")
-    return dict(events=events, labels=labels, props=props)
+    return dict(events=events, labels=labels, props=props, precursors=pres)

@@ -1,11 +1,12 @@
 """
 LC viewer - desktop program to view and integrate chromatography data: Shimadzu LabSolutions .lcd (PDA + LC-MS 2020),
-Agilent .D / .dx, Waters .raw, ANDI .cdf, mzML, CSV/TXT, and Thermo .raw / Bruker .d through a converter (datasources.py).
+Agilent .D / .dx, Waters .raw, ANDI .cdf, mzML, CSV/TXT, Bruker .d (analysis.baf, Analysis.yep), and Thermo .raw / other
+Bruker .d through a converter (datasources.py).
 
     python lc_viewer.py [data file or folder]
     python lc_viewer.py --advisor [chromatogram]      # the method advisor instead
 
-Without an argument a file dialog opens. Drag a file or folder onto the window to open another one.
+Without an argument it starts on a blank page. Drag a file or folder onto the window to open another one.
 (Built into LCViewer.exe and the installer with BUILD_INSTALLER.bat.)
 """
 import os
@@ -30,9 +31,9 @@ from version import __version__
 APP_NAME = 'LC viewer'
 HELP_HTML = f"""
 <h3>LC viewer {__version__}</h3>
-<p>Reads Shimadzu LabSolutions <code>.lcd</code> files (PDA and LC-MS 2020) directly, plus Agilent, Waters, ANDI, mzML and ASCII data (see Open below).</p>
+<p>Reads Shimadzu LabSolutions <code>.lcd</code> files (PDA and LC-MS 2020) directly, plus Bruker, Agilent, Waters, ANDI, mzML and ASCII data (see Open below).</p>
 <ul>
-<li><b>Open</b>: <i>Ctrl+O</i>, the <i>Explorer…</i> / <i>Open file…</i> buttons (top right), or drag a file or folder onto the window. Supported: Shimadzu .lcd, Agilent .D folders (and .dx), Waters .raw folders, ANDI/netCDF .cdf, mzML, CSV/TXT tables; Thermo .raw and Bruker .d through ProteoWizard msconvert / ThermoRawFileParser when installed (<i>File &gt; Open Agilent .D / Waters .raw folder…</i> for folders).
+<li><b>Open</b>: <i>Ctrl+O</i>, the buttons on the start page, or drag a file or folder onto the window. Supported: Shimadzu .lcd and LabSolutions text exports, Bruker .d folders with analysis.baf or Analysis.yep (with their UV channels), Agilent .D folders (and .dx), Waters .raw folders, ANDI/netCDF .cdf, mzML, CSV/TXT tables; Thermo .raw and timsTOF .d through ProteoWizard msconvert / ThermoRawFileParser when installed (<i>File &gt; Open data folder…</i> for folders).
     The ‹ › buttons (or <i>Ctrl+PgUp / Ctrl+PgDn</i>) open the previous / next file of the same folder; <i>File &gt; Open recent</i> lists the last files.</li>
 <li><b>Time cursor</b>: <i>Ctrl+← / Ctrl+→</i> step it (menu <i>Navigate</i>), or click on a chromatogram. <i>F</i> resets the zoom to the whole run.</li>
 <li><b>Chromatogram</b>: pick wavelength, band width and an optional reference band in the <i>Channel</i> tab; <i>Add channel</i> keeps a trace.</li>
@@ -41,6 +42,9 @@ HELP_HTML = f"""
 <li><b>Peaks</b> are integrated automatically (tab <i>Peak detection</i>) or in <i>Manual windows</i>.</li>
 <li><b>Save figures</b> / <b>Export data</b> tabs write PNG, PDF, SVG, TIFF, JPG and CSV files.</li>
 <li><b>Mouse on the plots</b> (tab Spectrum, on by default), the same on the chromatograms, the UV-vis and the mass spectrum: the wheel zooms time / m/z around the pointer, ctrl+wheel or the wheel over the axis numbers zooms Y, <i>dragging with the left button across a range zooms into it</i>, dragging with the right button pans, a click on a chromatogram moves the cursor, double-click resets (<i>F</i>: every plot).</li>
+<li><b>MSn</b> (tab MS): each event is named (MS2 +). <i>Precursor</i> keeps only the scans of one isolated ion; scans are only ever averaged with scans of the same precursor. The search box finds scans by precursor, fragment or neutral loss; pick a result to show it.</li>
+<li><b>Mass spectrum</b> (tab MS): <i>Profile spectrum</i> where the file stores one; <i>Suggest ion types</i> tags isotopes, adducts, water loss and dimers from mass differences, and pairs [M+H]+ with [M-H]- in alternating runs (suggestions only). <i>m/z from clipboard</i> adds the EICs of a table copied from Kekulex. The delay between the UV detector and the MS is <i>MS delay</i>, under the MS plots.</li>
+<li><b>Batch</b> (<i>Tools &gt; Batch peak table</i>): the same peak in every file of a folder, one table, optional calibration line.</li>
 <li><b>MS baseline</b> (tab MS): the TIC / EIC traces can be baseline-corrected (asls, or asls between break points, which follows steps such as the TIC jump at high %B; break points are found automatically or typed).</li>
 <li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to method advisor</i> passes the run with its gradient and flow.</li>
 <li><b>View &gt; Theme</b>: light, dark or follow the system. Saved figures stay light unless you tick <i>Save figures in the dark theme too</i>.</li>
@@ -102,7 +106,7 @@ class MainWindow(QtWidgets.QMainWindow):
         V = lambda name, *a: (lambda: getattr(core.app, name)(*a))
         spec = dict(
             open=('&Open data file…', 'open', QtGui.QKeySequence.StandardKey.Open, 'Open a data file (Ctrl+O)', self.open_dialog),
-            folder=('Open Agilent .D / Waters .&raw folder…', None, 'Ctrl+Shift+O', None, self.open_folder),
+            folder=('Open data &folder (.d / .raw)…', None, 'Ctrl+Shift+O', None, self.open_folder),
             browse=('&Browse folder', 'browse', 'Ctrl+B', 'Show / hide the file list of this folder (Ctrl+B)',
                     V('toggle_browser')),
             prev=('&Previous file in the folder', 'prev', 'Ctrl+PgUp', 'Previous file in this folder (Ctrl+PgUp)',
@@ -162,6 +166,8 @@ class MainWindow(QtWidgets.QMainWindow):
         tl = self.menuBar().addMenu('&Tools')
         tl.addAction(A['advisor'])
         a = tl.addAction('Open method &advisor (empty)'); a.triggered.connect(lambda: self._advisor())
+        tl.addSeparator()
+        a = tl.addAction('&Batch peak table…'); a.triggered.connect(self.open_batch)
         h = self.menuBar().addMenu('&Help')
         h.addAction(A['help'])
         a = h.addAction('Open the &log folder'); a.triggered.connect(
@@ -391,14 +397,19 @@ class MainWindow(QtWidgets.QMainWindow):
         theme.save_geometry(self, 'viewer')
         super().closeEvent(e)
 
+    def open_batch(self):
+        import batch
+        start = os.path.dirname(os.path.abspath(core.app.ds.source.path)) if core.app is not None else ''
+        batch.BatchDialog(self, start).exec()
+
     def open_folder(self):
         start = core.app._fb_folder if core.app is not None else os.path.dirname(next(iter(recent_files()), ''))
-        p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open an Agilent .D or Waters .raw folder', start)
+        p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open a data folder (Bruker / Agilent .d, Waters .raw)', start)
         if p:
             if datasources.is_data_path(p):
                 self.open_path(p)
             else:
-                QtWidgets.QMessageBox.information(self, APP_NAME, 'That folder is not an Agilent .D or Waters .raw data folder.')
+                QtWidgets.QMessageBox.information(self, APP_NAME, 'That folder is not a Bruker / Agilent .d or Waters .raw data folder.')
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls() and any(datasources.is_data_path(u.toLocalFile()) for u in e.mimeData().urls()):

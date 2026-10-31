@@ -22,7 +22,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image as PILImage
 from lcd_reader import LCDFile
 from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER, KIND_NAMES
-from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline, ms_background_scans, subtract_ms_background
+from pda_tools import group_precursors, ms2_search, annotate_ions, polarity_pairs, adducts_from_text, align_shift, extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline, ms_background_scans, subtract_ms_background
 
 # folder of the program (next to the .exe when frozen): where pda_style.json lives
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
@@ -735,12 +735,30 @@ class PDAApp:
         self.btn_bg_cur = w.Button(description='Use cursor time', layout=px(130))
         # ---- MS
         if self.ms_ok:
-            self.ev = w.Dropdown(options=[(f'event {e + 1}', e) for e in sorted(self.ds.source.events)], value=min(self.ds.source.events),
+            hires = getattr(self.ds.source, 'mz_grid', 20) > 100      # high-resolution MS: a narrower EIC window
+            self.ev = w.Dropdown(options=[(self.ev_name(e), e) for e in sorted(self.ds.source.events)], value=min(self.ds.source.events),
                                  layout=px(230), **D('MS event', 100))
+            self.ms_prec = w.Dropdown(options=[('all scans', -1)], value=-1, layout=px(300), **D('Precursor', 100))
+            self.ms_prec.tooltip = 'MSn events: only the scans that isolated this ion (TIC, EIC, stepping and the mass spectrum)'
+            self.ms_prof = w.Checkbox(False, description='Profile spectrum', indent=False, layout=px(140))
+            self.ms_prof.tooltip = 'Draw the stored profile instead of the centroided lines (Bruker ion traps)'
+            self.ms_prof.disabled = not getattr(self.ds.source, 'has_profile', False)
+            self.ms_annot = w.Checkbox(False, description='Suggest ion types', indent=False, layout=px(150))
+            self.ms_annot.tooltip = 'Isotope peaks, adducts, water loss and dimers, judged from mass differences only'
+            self.ms_notes = w.HTML()
+            self.eic_clip = w.Button(description='m/z from clipboard', layout=px(150),
+                                     tooltip='Adds the m/z values on the clipboard, e.g. the adduct table copied from Kekulex')
+            self.sr_target = w.Text(value='', placeholder='any', continuous_update=False, layout=px(220), **D('Precursor m/z', 110))
+            self.sr_frag = w.Text(value='', placeholder='any', continuous_update=False, layout=px(220), **D('Fragment m/z', 110))
+            self.sr_loss = w.Text(value='', placeholder='any', continuous_update=False, layout=px(220), **D('Neutral loss', 110))
+            self.sr_tol = w.BoundedFloatText(value=0.02 if hires else 0.5, min=0.001, max=5, step=0.01, layout=px(170), **D('± m/z', 60))
+            self.sr_go = w.Button(description='Search', layout=px(90)); self.sr_go.add_class('pda-primary')
+            self.sr_list = w.Select(options=[], rows=6, layout=w.Layout(width='100%'))
+            self.sr_info = w.HTML()
+            self._sr_rows = {}
             self.tic_on = w.Checkbox(True, description='TIC', indent=False, layout=px(60))
             self.eic_txt = w.Text(value='', placeholder='e.g. 303.1, 505.2', continuous_update=False,
                                   layout=px(420), **D('EIC m/z', 100))
-            hires = getattr(self.ds.source, 'mz_grid', 20) > 100      # high-resolution MS: a narrower EIC window
             self.eic_tol = w.BoundedFloatText(value=0.01 if hires else 0.5, min=0.001, max=5, step=0.005 if hires else 0.05,
                                               layout=px(70))
             self.ms_norm = w.Checkbox(True, description='Normalize traces', indent=False, layout=px(140))
@@ -755,8 +773,9 @@ class PDAApp:
             self.ms_blinfo = w.HTML()
             # MS cursor (under the MS plots): follows the PDA cursor + delay, or moves on its own
             tms = self.ds.source.t_min
+            _first = tms[self.ds.source.events[min(self.ds.source.events)]]
             self.ms_t = w.FloatSlider(value=t0, min=float(min(t0, tms.min())), max=float(max(t1, tms.max())),
-                                      step=float(np.median(np.diff(tms[self.ds.source.events[min(self.ds.source.events)]]))),
+                                      step=float(np.median(np.diff(_first))) if len(_first) > 1 else 0.01,
                                       continuous_update=True, readout_format='.3f', layout=grow(),
                                       style={'handle_color': ACCENT})
             self.ms_b10, self.ms_b1, self.ms_f1, self.ms_f10 = [
@@ -1000,12 +1019,15 @@ class PDAApp:
         pages, names = [channel, baseline, detect, manual, spectrum], ['Channel', 'Baseline', 'Peak detection',
                                                                       'Manual windows', 'Spectrum']
         if self.ms_ok:
-            pages.append(page(row(self.ev, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol),
+            pages.append(page(row(self.ev, self.ms_prec, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol, self.eic_clip),
+                              row(self.ms_prof, self.ms_annot), self.ms_notes,
                               row(self.ms_blm, self.ms_p), self.ms_lam, self.ms_breaks, row(self.ms_showbl), self.ms_blinfo,
                               w.HTML("<div class='pda-sub'>Mass spectrum background</div>"), self.ms_bgm,
                               row(self.ms_bg_gap, self.ms_bg_w), row(self.ms_bg_t0, self.ms_bg_t1, self.btn_bg_ms),
                               row(self.ms_bg_f), self.ms_bg_clean, row(self.ms_bg_show), self.ms_bg_info,
                               row(self.ms_under),
+                              w.HTML("<div class='pda-sub'>Search the MSn scans of this run</div>"),
+                              row(self.sr_target, self.sr_frag), row(self.sr_loss, self.sr_tol, self.sr_go), self.sr_info, self.sr_list,
                               note('The MS cursor, scan averaging and the PDA-to-MS delay are in the bar under the MS plots. '
                                    'To save the four plots as one figure, tick <i>PDA + MS (one figure)</i> in Save figures.')))
             names.append('MS')
@@ -1412,6 +1434,7 @@ class PDAApp:
             if not tm[0] - 0.1 <= tr <= tm[-1] + 0.1:
                 continue
             j = int(np.argmin(abs(tm - tr))); n = self.ms_avg.value
+            sel, tm, j = self._same_precursor(src, sel, tm, j)
             mz, it = self.ms_spectrum(sel[max(0, j - n):j + n + 1], src)
             mz, it, _bg, _n = self.ms_clean(src, sel, tm, j, mz, it, shift=run['shift'])
             if len(mz):
@@ -1448,6 +1471,9 @@ class PDAApp:
         self.cm_shift.tooltip = 'Moves this run along the time axis (e.g. to line up retention times)'
         self.cm_factor = w.BoundedFloatText(value=1.0, min=0.001, max=1000, step=0.1, layout=px(250), **D('Scale ×'))
         self.cm_factor.tooltip = 'Multiplies the intensities of this run (overlay mode; Normalize scales every trace to 1)'
+        self.cm_align = w.Button(description='Align this run', layout=px(120),
+                                 tooltip='Sets the time shift that best lines this run up with the open file (cross-correlation)')
+        self.cm_align_all = w.Button(description='Align all', layout=px(90))
         self.cm_info = w.HTML()
         S = self._safe
         self.cm_list.observe(S(lambda ch: None if self._clock else self._push_cmp()), 'value')
@@ -1458,7 +1484,8 @@ class PDAApp:
             getattr(self, a).observe(S(lambda ch, k=k: (CMP_OPTS.__setitem__(k, bool(ch['new'])), self._cmp_redraw())), 'value')
         self.cm_mode.observe(S(lambda ch: (CMP_OPTS.__setitem__('mode', ch['new']), self._cmp_redraw())), 'value')
         for b, fn in ((self.cm_add, self._cm_add), (self.cm_dir, lambda: self._cm_add(True)),
-                      (self.cm_del, self._cm_remove), (self.cm_clear, self._cm_clear)):
+                      (self.cm_del, self._cm_remove), (self.cm_clear, self._cm_clear),
+                      (self.cm_align, lambda: self._cm_align(False)), (self.cm_align_all, lambda: self._cm_align(True))):
             b.on_click(S(lambda _b, fn=fn: fn()))
         self._clock = False
         self._push_cmp()
@@ -1468,7 +1495,7 @@ class PDAApp:
                     w.HBox([w.VBox([sub('Runs'), self.cm_list, row(self.cm_del, self.cm_clear)],
                                    layout=w.Layout(width='49%', min_width='400px')),
                             w.VBox([sub('Selected run'), self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw,
-                                    self.cm_shift, self.cm_factor], layout=w.Layout(width='49%', min_width='400px'))],
+                                    self.cm_shift, self.cm_factor, row(self.cm_align, self.cm_align_all)], layout=w.Layout(width='49%', min_width='400px'))],
                            layout=w.Layout(align_items='flex-start', flex_flow='row wrap', justify_content='space-between')),
                     self.cm_info,
                     note('Other runs are drawn with this file. On the PDA chromatogram each run is taken at the live channel '
@@ -1476,7 +1503,8 @@ class PDAApp:
                          'the MS chromatograms with the same event, TIC / EIC m/z and MS baseline; the UV-vis and mass spectra are '
                          'those at the cursor (minus the run\'s time shift), averaged and smoothed like this file\'s. Change '
                          'the settings and the runs follow. <i>Stack</i> puts each run on its own level above this file on every '
-                         'plot. The runs stay when you open another file, and are part of saved figures.'))
+                         'plot. The runs stay when you open another file, and are part of saved figures. <i>Align</i> finds the '
+                         'time shift by cross-correlation, up to 2 min; check it against a peak you know.'))
 
     def _cmp_sel(self):
         v = self.cm_list.value
@@ -1492,7 +1520,8 @@ class PDAApp:
                 i = 0
             self.cm_list.value = i if i is not None and i < len(COMPARE) else None
             r = COMPARE[i] if i is not None and i < len(COMPARE) else None
-            for wd in (self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw, self.cm_shift, self.cm_factor, self.cm_del):
+            for wd in (self.cm_on, self.cm_name, self.cm_color, self.cm_ls, self.cm_lw, self.cm_shift, self.cm_factor, self.cm_del,
+                       self.cm_align, self.cm_align_all):
                 wd.disabled = r is None
             self.cm_clear.disabled = not COMPARE
             if r is not None:
@@ -1511,6 +1540,26 @@ class PDAApp:
                 self.cm_info.value = "<div class='pda-note'>No runs yet: <i>Add data file…</i> to compare another run.</div>"
         finally:
             self._clock = False
+
+    def _align_trace(self, ds):
+        """The trace used to line a run up: the live wavelength when its detector has it, else the TIC of the first event."""
+        c = self.wl_s.value
+        if ds.wl[0] - 2 <= c <= ds.wl[-1] + 2 and ds.source.unit_label != 'TIC (counts)':
+            return ds.t, extract_chromatogram(ds.wl, ds.A, c, self.bw.value)
+        src = ds.source
+        if getattr(src, 'has_ms', False) and src.events:
+            sel = src.events[min(src.events)]
+            return src.t_min[sel], src.tic[sel].astype(float)
+        return ds.t, ds.A.mean(axis=1).astype(float)
+
+    def _cm_align(self, every):
+        i = self._cmp_sel()
+        runs = list(COMPARE) if every else ([COMPARE[i]] if i is not None else [])
+        tr, yr = self._align_trace(self.ds)
+        for r in runs:
+            t, y = self._align_trace(r['ds'])
+            r['shift'] = round(align_shift(tr, yr, t, y), 3)
+        self._push_cmp(); self._cmp_redraw()
 
     def _cmp_redraw(self):
         self.draw_main(); self.draw_spec()
@@ -1946,7 +1995,8 @@ class PDAApp:
         compute = [self.wl_s, self.bw, self.ref_on, self.ref_wl, self.ref_bw, self.smooth, self.auto_on, self.prom_auto,
                    self.k, self.prom, self.minw, self.base, self.win, self.show_live, self.blm, self.lam, self.pasym, self.pol]
         if self.ms_ok:
-            compute += [self.ev, self.tic_on, self.eic_txt, self.eic_tol]
+            self.ev.observe(S(lambda ch: self._push_prec()), 'value')
+            compute += [self.ev, self.ms_prec, self.tic_on, self.eic_txt, self.eic_tol]
         for c in compute:
             c.observe(S(lambda ch: self.refresh()), 'value')
         self.pk_colors.observe(S(lambda ch: self._set_peak_colors(ch['new'])), 'value')
@@ -1954,6 +2004,12 @@ class PDAApp:
             c.observe(S(lambda ch: self.redraw()), 'value')
         if self.ms_ok:
             self.ms_avg.observe(S(lambda ch: self.draw_ms_spec()), 'value')
+            for c in (self.ms_prof, self.ms_annot):
+                c.observe(S(lambda ch: self.draw_ms_spec()), 'value')
+            self.eic_clip.on_click(S(lambda _: self._eic_from_clipboard()))
+            self.sr_go.on_click(S(lambda _: self._ms_search()))
+            self.sr_list.observe(S(self._on_search_pick), 'value')
+            self._push_prec()
             for c in (self.ms_bgm, self.ms_bg_gap, self.ms_bg_w, self.ms_bg_t0, self.ms_bg_t1, self.ms_bg_f, self.ms_bg_clean,
                       self.ms_bg_show):
                 c.observe(S(lambda ch: self._ms_bg_changed()), 'value')
@@ -2148,7 +2204,7 @@ class PDAApp:
         self.ms_update()
 
     def ms_step(self, n):
-        tm = self.ds.source.t_min[self.ds.source.events[self.ev.value]]
+        tm = self.ds.source.t_min[self._ev_sel()]
         j = int(np.argmin(abs(tm - self.ms_t.value)))
         self.ms_t.value = float(tm[int(np.clip(j + n, 0, len(tm) - 1))])
 
@@ -2965,12 +3021,14 @@ class PDAApp:
     def compute_ms(self):
         self.ms_res = []; self.ms_rows = []
         if not self.ms_ok: return
-        e = self.ev.value; sel = self.ds.source.events[e]; tm = self.ds.source.t_min[sel]
-        self.ms_t.step = float(np.median(np.diff(tm)))       # one scan of this event
+        e = self.ev.value; sel = self._ev_sel(); tm = self.ds.source.t_min[sel]
+        keep = np.isin(self.ds.source.events[e], sel)
+        if len(tm) > 1:
+            self.ms_t.step = float(np.median(np.diff(tm)))   # one scan of this event
         items = []
         if self.tic_on.value: items.append(('TIC', self.ds.source.tic[sel].astype(float)))
         for mz in self.eic_values():
-            items.append(('m/z ' + mz_text(mz), self.ds.source.eic(e, mz, self.eic_tol.value)[1]))
+            items.append(('m/z ' + mz_text(mz), self.ds.source.eic(e, mz, self.eic_tol.value)[1][keep]))
         mode = self.ms_blm.value; brk = None
         for i, (label, y) in enumerate(items):
             y_raw, bl = y, np.zeros_like(y)
@@ -3877,7 +3935,10 @@ class PDAApp:
 
     def ms_spectrum(self, scan_idx, src=None):
         src = self.ds.source if src is None else src
-        mz = np.concatenate([src.scans[i][0] for i in scan_idx]); it = np.concatenate([src.scans[i][1] for i in scan_idx]).astype(float)
+        prof = getattr(src, 'has_profile', False) and self.ms_prof.value
+        rows = [src.profile(i) for i in scan_idx] if prof else [src.scans[i] for i in scan_idx]
+        mz = np.concatenate([r[0] for r in rows]) if rows else np.zeros(0)
+        it = np.concatenate([r[1] for r in rows]).astype(float) if rows else np.zeros(0)
         if len(mz) == 0: return mz, it
         grid = float(getattr(src, 'mz_grid', 20))            # .lcd: m/z is exactly raw uint16 / 20; high resolution: finer
         g = np.round(mz * grid).astype(np.int64); u, inv = np.unique(g, return_inverse=True)
@@ -3926,7 +3987,7 @@ class PDAApp:
         ax2 = draw_gradient(ax, v0, v1, self.ds.grad, True)
         self._make_gcur(ax2, v0, v1, 'MC')
         ax.set_xlabel('Time (min)'); ax.set_ylabel('Normalized intensity' if norm else 'Intensity' + unit)
-        panel_label(f, f'MS chromatograms, event {self.ev.value + 1}')
+        panel_label(f, f'MS chromatograms, {self.ev_name(self.ev.value)}')
         if self._compose:
             ax.axvline(self.ms_t.value, color=ACCENT, lw=1.3)
             for a in self._gcur_update(self.ms_t.value, 'MC'):
@@ -3939,9 +4000,97 @@ class PDAApp:
 
     def ms_scan(self):
         """Scans under the MS cursor: (scan indices of the event, their times, cursor scan j, averaged range lo:hi)."""
-        sel = self.ds.source.events[self.ev.value]; tm = self.ds.source.t_min[sel]
+        sel = self._ev_sel(); tm = self.ds.source.t_min[sel]
         j = int(np.argmin(abs(tm - self.ms_t.value))); n = self.ms_avg.value
+        sel, tm, j = self._same_precursor(self.ds.source, sel, tm, j)
         return sel, tm, j, max(0, j - n), min(len(sel), j + n + 1)
+
+    # ---- MSn: scans of one precursor
+    def ev_name(self, e):
+        """'event 2: MS2 +' when the reader knows what the event is."""
+        lab = getattr(self.ds.source, 'event_labels', None)
+        return f'event {e + 1}: {lab[e]}' if lab and e < len(lab) else f'event {e + 1}'
+
+    @staticmethod
+    def _prec_groups(src):
+        """(group per scan, centres) of a source's MSn scans, within each event's own values; None without precursors."""
+        p = getattr(src, 'precursor', None)
+        if p is None or not np.any(~np.isnan(p)):
+            return None
+        cached = getattr(src, '_prec_cache', None)
+        if cached is None:
+            cached = group_precursors(p, 0.05 if getattr(src, 'mz_grid', 20) > 100 else 0.6)
+            src._prec_cache = cached
+        return cached
+
+    def _push_prec(self):
+        """The precursors of the event -> the Precursor list (off for MS1)."""
+        src = self.ds.source; opts = [('all scans', -1)]; gr = self._prec_groups(src)
+        if gr is not None:
+            g = gr[0][src.events[self.ev.value]]
+            ids, n = np.unique(g[g >= 0], return_counts=True)
+            opts += [(f'm/z {gr[1][i]:.1f}  ({c} scans)' if getattr(src, 'mz_grid', 20) <= 100 else f'm/z {gr[1][i]:.4f}  ({c} scans)', int(i))
+                     for i, c in zip(ids, n)]
+        self._lock_prec = True
+        self.ms_prec.options = opts
+        self._lock_prec = False
+        self.ms_prec.disabled = len(opts) < 2
+
+    def _ev_sel(self):
+        """The scans of the event, or of the chosen precursor in it."""
+        src = self.ds.source; sel = src.events[self.ev.value]; gr = self._prec_groups(src); v = self.ms_prec.value
+        if gr is None or v is None or v < 0:
+            return sel
+        k = sel[gr[0][sel] == v]
+        return k if len(k) else sel
+
+    def _same_precursor(self, src, sel, tm, j):
+        """Only scans that isolated the same ion as scan j may be averaged or used as its background: a data-dependent
+        event holds unrelated fragment spectra side by side. -> (scans, times, position of j among them)."""
+        gr = self._prec_groups(src)
+        if gr is None or gr[0][sel[j]] < 0:
+            return sel, tm, j
+        same = gr[0][sel] == gr[0][sel[j]]
+        return sel[same], tm[same], int(same[:j].sum())
+
+    def _eic_from_clipboard(self):
+        from PyQt6.QtWidgets import QApplication
+        new = adducts_from_text(QApplication.clipboard().text())
+        if new:
+            have = [mz_text(v) for v in self.eic_values()]
+            self.eic_txt.value = ', '.join(have + [mz_text(v) for v in new if mz_text(v) not in have])
+
+    @staticmethod
+    def _num(txt):
+        try:
+            return float(str(txt).strip().replace(',', '.'))
+        except ValueError:
+            return None
+
+    def _ms_search(self):
+        src = self.ds.source; p = getattr(src, 'precursor', None)
+        target, frag, loss = self._num(self.sr_target.value), self._num(self.sr_frag.value), self._num(self.sr_loss.value)
+        if p is None or not np.any(~np.isnan(p)):
+            self.sr_info.value = "<div class='pda-note'>This file has no precursor information (no MSn scans, or a format that does not give it).</div>"
+            self.sr_list.options = []; return
+        rows = ms2_search(src.scans, src.t_min, p, target=target, fragment=frag, loss=loss, tol=self.sr_tol.value)[:500]
+        self._sr_rows = {q['scan']: q for q in rows}
+        dec = 1 if getattr(src, 'mz_grid', 20) <= 100 else 4
+        self.sr_list.options = [(f"{q['t']:7.3f} min   precursor {q['precursor']:.{dec}f}   ion {q['mz']:.{dec}f}   {q['rel']:.0f}% of the scan   "
+                                 f"{self.ev_name(int(src.scan_event[q['scan']]))}", q['scan']) for q in rows]
+        self.sr_info.value = f"<div class='pda-note'>{len(rows)}{' (the first 500)' if len(rows) == 500 else ''} scan(s). Pick one to show it.</div>"
+
+    def _on_search_pick(self, ch):
+        q = self._sr_rows.get(ch['new'])
+        if q is None:
+            return
+        src = self.ds.source
+        self.ms_link.value = False
+        e = int(src.scan_event[q['scan']])
+        if self.ev.value != e:
+            self.ev.value = e
+        self.ms_prec.value = -1
+        self.ms_t.value = float(q['t'])
 
     def _pin_series(self, scale, jc):
         out = []
@@ -3968,8 +4117,14 @@ class PDAApp:
             if bg is not None and self.ms_bg_show.value and len(bg[0]):          # what was taken away, behind the spectrum
                 bst = np.column_stack([np.zeros_like(bg[1]), bg[1] / cs, np.full_like(bg[1], np.nan)]).ravel()
                 ax.plot(np.repeat(bg[0], 3), bst, color='#9E9E9E', lw=P['line'], alpha=0.6, zorder=1.5)
-            stems = np.column_stack([np.zeros_like(it), it, np.full_like(it, np.nan)]).ravel()   # one path: fast
-            ax.plot(np.repeat(mz, 3), stems, color=P['color'], lw=P['line'])
+            if getattr(self.ds.source, 'has_profile', False) and self.ms_prof.value:   # a curve, down to zero across gaps
+                gap = np.where(np.diff(mz) > 0.06)[0]
+                xs = np.insert(np.r_[mz[0] - 0.03, mz, mz[-1] + 0.03], np.r_[gap + 2, gap + 2], np.r_[mz[gap] + 0.03, mz[gap + 1] - 0.03])
+                ys = np.insert(np.r_[0.0, it, 0.0], np.r_[gap + 2, gap + 2], 0.0)
+                ax.plot(xs, ys, color=P['color'], lw=P['line'])
+            else:
+                stems = np.column_stack([np.zeros_like(it), it, np.full_like(it, np.nan)]).ravel()   # one path: fast
+                ax.plot(np.repeat(mz, 3), stems, color=P['color'], lw=P['line'])
             cmpl = self._cmp_mss_lines(cs); self._ms_cmp = []
             step = 1.1 * max([float(it.max())] + [float(c[2].max()) for c in cmpl])
             for k, (run, mzc, itc, tc) in enumerate(cmpl):   # comparison runs: overlaid stems, or each on its level
@@ -3999,12 +4154,17 @@ class PDAApp:
                 if all(abs(mz[k] - mz[c]) >= (5 if hr else 0.5 * (x1 - x0) / 60) for c in chosen): chosen.append(k)
             label_peaks(ax, [(it[k], mz[k], it[k], P['label_color'] or INK, False) for k in chosen], x0, x1, y0, y1,
                         G['axw'], axh, fs=P['annot_size'], fmt='{:.4f}' if not hr else '{:.1f}')
+            self._ms_ion_notes(ax, mz, it, vis_, y1, P, hr, tm[j])
+        else:
+            self.ms_notes.value = ''
         eic_cols = [r['color'] for r in self.ms_res if r['label'] != 'TIC']     # same colour as the EIC trace
         for i, v in enumerate(self.eic_values()):
             ax.axvline(v, color=eic_cols[i] if i < len(eic_cols) else 'tab:orange', lw=0.8 * STYLE['line_scale'], ls='--')
         minor_ticks(ax)
         ax.set_xlabel('m/z'); ax.set_ylabel('Intensity' + unit)
-        panel_label(f, f'{tm[j]:.2f} min, scan {j + 1}' + (f' (mean of {hi - lo})' if hi - lo > 1 else '')
+        pre = getattr(self.ds.source, 'precursor', None)
+        pre = pre[sel[j]] if pre is not None else np.nan
+        panel_label(f, f'{tm[j]:.2f} min, ' + (f'precursor m/z {pre:.{1 if hr else 4}f}, ' if pre == pre else '') + f'scan {j + 1}' + (f' (mean of {hi - lo})' if hi - lo > 1 else '')
                     + (f', less background ({nbg} scans)' if bg is not None else ''), G['left'], P['title_size'])
         if self._compose:
             return
@@ -4012,6 +4172,38 @@ class PDAApp:
         if len(mz):
             self._axes = dict(getattr(self, '_axes', {}), MS=(ax, None))
         self._export_preview()
+
+    def _ev_polarity(self, e):
+        lab = getattr(self.ds.source, 'event_labels', None)
+        s = lab[e] if lab and e < len(lab) else ''
+        return s[-1] if s[-1:] in '+-' and s else ''
+
+    def _ms_ion_notes(self, ax, mz, it, vis, top, P, hr, t):
+        """Suggest ion types (MS tab): a tag on the spectrum, a list in the tab, and the ions of the opposite polarity scan
+        that may be the same molecule."""
+        if not self.ms_annot.value:
+            self.ms_notes.value = ''
+            return
+        src = self.ds.source; pol = self._ev_polarity(self.ev.value) or '+'; tol = 0.3 if hr else 0.01
+        notes = annotate_ions(mz, it, pol, tol)
+        for i, txt in notes.items():
+            if vis[i]:
+                ax.annotate(txt, (mz[i], it[i]), xytext=(0, 14), textcoords='offset points', rotation=90, ha='center', va='bottom',
+                            fontsize=max(P['annot_size'] - 1.5, 5), color='#555555', annotation_clip=True)
+        lines = [f'{mz[i]:.{1 if hr else 4}f}: {html.escape(txt)}' for i, txt in sorted(notes.items(), key=lambda kv: mz[kv[0]])]
+        pairs = []
+        lab = getattr(src, 'event_labels', None)
+        if lab and pol in '+-' and self.ev.value < len(lab):
+            other = lab[self.ev.value][:-1] + ('-' if pol == '+' else '+')
+            if other in lab and lab.index(other) in src.events:
+                s2 = src.events[lab.index(other)]; j2 = int(np.argmin(abs(src.t_min[s2] - t)))
+                m2, i2 = self.ms_spectrum(s2[[j2]])
+                pairs = polarity_pairs(mz, it, m2, i2, tol) if pol == '+' else [(a, b, c) for a, c, b in
+                                                                                  polarity_pairs(m2, i2, mz, it, tol)]
+        extra = ''.join(f'<br>M = {a:.{1 if hr else 4}f}: m/z {b:.{1 if hr else 4}f} here and {c:.{1 if hr else 4}f} in the opposite polarity'
+                        for a, b, c in pairs[:8])
+        self.ms_notes.value = ("<div class='pda-note'>Suggestions from mass differences only, not identifications."
+                               + ('<br>' + '<br>'.join(lines[:20]) if lines else ' Nothing matched.') + extra + '</div>')
 
     # ----------------------------------------------------------------------- table
     def _set_peak_colors(self, on):

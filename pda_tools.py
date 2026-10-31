@@ -3,6 +3,8 @@ pda_tools.py - chromatogram extraction and peak integration for PDA data (time x
 
     from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label
 """
+import re
+
 import numpy as np
 from scipy.signal import find_peaks, savgol_filter
 
@@ -274,3 +276,171 @@ def subtract_ms_background(mz, it, mz_bg, it_bg, factor=1.0, clean_pct=0.0, grid
     if clean_pct and keep.any():
         keep &= it >= clean_pct / 100.0 * it[keep].max()
     return mz[keep], it[keep]
+
+
+# ------------------------------------------------------------------ MSn: precursors, searching, ion annotation
+def group_precursors(p, tol=0.6):
+    """Scans that isolated the same ion: isolation m/z p (NaN for MS1) -> (group of each scan, -1 for MS1; centre of each
+    group). Neighbouring values closer than tol belong together (a trap's isolated m/z jitters by a few 0.01)."""
+    p = np.asarray(p, float); g = np.full(len(p), -1, dtype=int)
+    k = np.where(~np.isnan(p))[0]
+    if not len(k):
+        return g, np.zeros(0)
+    order = k[np.argsort(p[k])]
+    g[order] = np.cumsum(np.r_[0, np.diff(p[order]) > tol])
+    return g, np.array([float(p[g == i].mean()) for i in range(int(g.max()) + 1)])
+
+
+def ms2_search(scans, t_min, precursor, labels=None, target=None, fragment=None, loss=None, tol=0.5, min_rel=0.01):
+    """Scans of a run matching an MSn search. scans: [(mz, intensity), ...]; precursor: isolation m/z per scan (NaN: not
+    MSn, skipped). target: isolated m/z; fragment: a fragment m/z in the scan; loss: a neutral loss (precursor - fragment).
+    Ions below min_rel of the scan's base peak are ignored. -> [dict(scan, t, precursor, mz, intensity, rel)], by time."""
+    p = np.asarray(precursor, float); out = []
+    for i in np.where(~np.isnan(p))[0]:
+        if target is not None and abs(p[i] - target) > tol:
+            continue
+        mz, it = scans[i]; mz = np.asarray(mz, float); it = np.asarray(it, float)
+        if not len(mz) or it.max() <= 0:
+            continue
+        keep = it >= min_rel * it.max()
+        hit = keep.copy()
+        if fragment is not None:
+            hit &= np.abs(mz - fragment) <= tol
+        if loss is not None:
+            hit &= np.abs(p[i] - mz - loss) <= tol
+        if not hit.any():
+            continue
+        b = np.where(hit)[0][np.argmax(it[hit])] if (fragment is not None or loss is not None) else int(np.argmax(it))
+        out.append(dict(scan=int(i), t=float(t_min[i]), precursor=float(p[i]), mz=float(mz[b]), intensity=float(it[b]),
+                        rel=100.0 * float(it[b] / it.max())))
+    return sorted(out, key=lambda q: q['t'])
+
+
+C13 = 1.00335
+ADDUCTS = {'+': (('[M+NH4]+', 17.02655), ('[M+Na]+', 21.98194), ('[M+K]+', 37.95588)),
+           '-': (('[M+Cl]-', 35.97668), ('[M+HCOO]-', 46.00548), ('[M+CH3COO]-', 60.02113))}
+PROTON = 1.00728
+
+
+def _strongest_apart(mz, it, idx, tol):
+    """Of the ions idx, strongest first, those at least tol apart: an averaged spectrum holds one ion on several grid
+    points, and it should count once."""
+    out = []
+    for i in idx[np.argsort(it[idx])[::-1]]:
+        if all(abs(mz[i] - mz[j]) > tol for j in out):
+            out.append(int(i))
+    return out
+
+
+def annotate_ions(mz, it, polarity='+', tol=0.3, min_rel=0.02, max_ions=60):
+    """What the strong ions of a spectrum may be, judged only by mass differences, so these are suggestions: isotope peaks
+    (with the charge they imply), adducts of a lighter [M+H]+ / [M-H]-, water loss and dimers.
+    -> {index in mz: text}. Isotope peaks are decided first and are not used as parents."""
+    mz = np.asarray(mz, float); it = np.asarray(it, float); notes = {}
+    if not len(mz) or it.max() <= 0:
+        return notes
+    idx = _strongest_apart(mz, it, np.where(it >= min_rel * it.max())[0], tol)[:max_ions]
+    idx = sorted(idx, key=lambda i: mz[i])
+    find = lambda m: [j for j in idx if abs(mz[j] - m) <= tol]
+    iso = set()
+    for i in idx:                                           # isotope: a stronger ion just below
+        for z in (1, 2, 3):                                 # z > 1 only when the window can tell the spacing apart
+            if z > 1 and tol >= C13 / z / 2:
+                continue
+            below = [j for j in find(mz[i] - C13 / z) if it[j] > it[i]]
+            if below:
+                notes[i] = f'M+1 of {mz[below[0]]:.1f}' + (f' (z={z})' if z > 1 else '')
+                iso.add(i); break
+    base = '[M+H]+' if polarity == '+' else '[M-H]-'
+    for i in idx:
+        if i in iso:
+            continue
+        for name, d in ADDUCTS.get(polarity, ()):
+            par = [j for j in find(mz[i] - d) if j not in iso]
+            if par:
+                notes[i] = f'{name} of {mz[par[0]]:.1f}'; break
+        if i in notes:
+            continue
+        par = [j for j in find(mz[i] + 18.01056) if j not in iso and it[j] > 0]
+        if par:
+            notes[i] = f'-H2O of {mz[par[0]]:.1f}'; continue
+        sign = 1 if polarity == '+' else -1
+        par = [j for j in find((mz[i] + sign * PROTON) / 2) if j not in iso]
+        if par:
+            notes[i] = f"[2M{'+H' if sign > 0 else '-H'}]{polarity} of {mz[par[0]]:.1f}"
+    return notes
+
+
+def polarity_pairs(mz_pos, it_pos, mz_neg, it_neg, tol=0.3, min_rel=0.02):
+    """Ions of opposite polarity that may be the same molecule: m/z(+) - m/z(-) = 2 protons ([M+H]+ and [M-H]-).
+    -> [(neutral mass, m/z +, m/z -)], strongest + ion first."""
+    mz_pos, it_pos, mz_neg, it_neg = [np.asarray(a, float) for a in (mz_pos, it_pos, mz_neg, it_neg)]
+    if not len(mz_pos) or not len(mz_neg):
+        return []
+    okp = _strongest_apart(mz_pos, it_pos, np.where(it_pos >= min_rel * it_pos.max())[0], tol)
+    okn = np.array(_strongest_apart(mz_neg, it_neg, np.where(it_neg >= min_rel * it_neg.max())[0], tol))
+    out = []
+    for i in okp:
+        d = np.abs(mz_neg[okn] + 2 * PROTON - mz_pos[i])
+        if len(d) and d.min() <= tol:
+            out.append((float(mz_pos[i] - PROTON), float(mz_pos[i]), float(mz_neg[okn[int(np.argmin(d))]])))
+    return out
+
+
+def adducts_from_text(text):
+    """m/z values in pasted text, e.g. the adduct table copied from Kekulex ("[M+H]+<tab>304.1234"). When some lines name
+    an ion ([M...), only those lines count, so a formula or a mass line is not taken for an m/z."""
+    lines = [ln for ln in (text or '').splitlines() if ln.strip()]
+    named = [ln for ln in lines if '[' in ln and ']' in ln]
+    out = []
+    for ln in named or lines:
+        if named:
+            ln = ln[ln.rindex(']') + 1:]
+        for x in re.findall(r'(?<![\w.])\d+\.?\d*', ln.replace(',', ' ').replace(';', ' ')):
+            v = float(x)
+            if v >= 20 and v not in out:
+                out.append(v)
+    return out
+
+
+# ------------------------------------------------------------------ comparing runs, calibration
+def align_shift(t_ref, y_ref, t, y, max_shift=2.0, dt=None):
+    """Time shift (min) to add to (t, y) so it lines up with (t_ref, y_ref): the maximum of their cross-correlation
+    within +/- max_shift, refined to a fraction of a sample. Slow drift is removed first (a running median)."""
+    t_ref, y_ref, t, y = [np.asarray(a, float) for a in (t_ref, y_ref, t, y)]
+    if len(t_ref) < 8 or len(t) < 8:
+        return 0.0
+    dt = dt or max(float(np.median(np.diff(t_ref))), float(np.median(np.diff(t))), 1e-3)
+    n = min(int((max(t_ref[-1], t[-1]) - min(t_ref[0], t[0])) / dt) + 1, 200000)
+    g = min(t_ref[0], t[0]) + dt * np.arange(n)
+    a = np.interp(g, t_ref, y_ref, left=0, right=0); b = np.interp(g, t, y, left=0, right=0)
+    w = max(int(1.0 / dt) | 1, 5)
+    from scipy.ndimage import median_filter
+    a = a - median_filter(a, w, mode='nearest'); b = b - median_filter(b, w, mode='nearest')
+    if not a.std() or not b.std():
+        return 0.0
+    a = (a - a.mean()) / a.std(); b = (b - b.mean()) / b.std()
+    c = np.fft.irfft(np.fft.rfft(a, 2 * n) * np.conj(np.fft.rfft(b, 2 * n)))
+    m = int(max_shift / dt)
+    lags = np.r_[np.arange(0, m + 1), np.arange(-m, 0)]
+    v = c[lags]
+    k = int(np.argmax(v))
+    frac = 0.0
+    if 0 < k < len(v) - 1 and k != m:
+        d = v[k - 1] - 2 * v[k] + v[k + 1]
+        frac = 0.5 * (v[k - 1] - v[k + 1]) / d if d else 0.0
+    return float((lags[k] + frac) * dt)
+
+
+def linear_fit(x, y, through_zero=False):
+    """y = slope x + intercept over the finite pairs. -> dict(slope, intercept, r2, n) or None with fewer than 2 points."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    ok = np.isfinite(x) & np.isfinite(y); x, y = x[ok], y[ok]
+    if len(x) < 2 or np.ptp(x) == 0:
+        return None
+    if through_zero:
+        slope, icpt = float((x * y).sum() / (x * x).sum()), 0.0
+    else:
+        slope, icpt = [float(v) for v in np.polyfit(x, y, 1)]
+    res = y - (slope * x + icpt); tot = y - (y.mean() if not through_zero else 0.0)
+    return dict(slope=slope, intercept=icpt, r2=1.0 - float((res ** 2).sum() / ((tot ** 2).sum() or 1.0)), n=int(len(x)))

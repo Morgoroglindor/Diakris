@@ -50,7 +50,17 @@ def test_synthetic_yep(tmp_path):
         assert np.allclose(mz, [150.1, 301.2], atol=1e-4) and np.allclose(it, [20, 70])
         assert np.allclose(src.scans[src.events[1][0]][0], [200.5], atol=1e-4)
         t, wl, A = src.pda()
-        assert len(t) == 2
+        assert len(t) == 8 and 'placeholder' in src.note        # two scans: too few for a chromatogram of their own
+
+
+def test_analysis_yep_alone_opens(tmp_path):
+    import datasources as ds
+    d = str(tmp_path / 'trap.d'); _write_yep(d)
+    other = tmp_path / 'upload'; other.mkdir()
+    (other / 'Analysis.yep').write_bytes(open(os.path.join(d, 'Analysis.yep'), 'rb').read())
+    assert ds.kind_of(str(other / 'Analysis.yep')) == 'bruker'
+    with ds.open_data(str(other / 'Analysis.yep')) as src:
+        assert type(src).__name__ == 'YepSource' and src.name == 'Analysis'
 
 
 def _yep_folders():
@@ -71,3 +81,62 @@ def test_real_yep_folder(folder):
             assert np.all(np.diff(src.t_min[sel]) > 0)
         mz = np.concatenate([m for m, _i in src.scans[:20] if len(m)])
         assert mz.min() > 10 and mz.max() < 5000
+
+
+def test_direct_infusion_times_start_at_zero(tmp_path):
+    import bruker_yep
+    d = str(tmp_path / 'inf.d'); os.makedirs(d)
+    tick = 1 / 64e-6
+    b = b'Yellop1.1\0' + b'\0' * 54 + _scan(1, 2000000000, 1e3, [], 0, [(150.1, 10.0)]) + _scan(2, 2000000000 + int(30 * tick), 1e3, [], 0, [(150.1, 11.0)])
+    with open(os.path.join(d, 'Analysis.yep'), 'wb') as fh:
+        fh.write(b)
+    r = bruker_yep.read_yep(d)
+    assert np.allclose(r['events'][0][0], [0.0, 0.5], atol=1e-6)
+
+
+def _msn_viewer(qapp, tmp_path):
+    import viewer_core as core
+    d = str(tmp_path / 'msn.d'); os.makedirs(d)
+    tick = 1 / 64e-6
+    b = b'Yellop1.1\0' + b'\0' * 54; n = 1
+    for c in range(30):
+        sec = 60 + 3 * c
+        b += _scan(n, int(sec * tick), 1e3, [], 0, [(413.5, 100.0), (391.3, 50.0)]); n += 1
+        b += _scan(n, int((sec + 1) * tick), 1e3, [413.5], 0, [(250.1, 10.0)]); n += 1
+        b += _scan(n, int((sec + 2) * tick), 1e3, [391.3], 0, [(300.2, 20.0)]); n += 1
+    with open(os.path.join(d, 'Analysis.yep'), 'wb') as fh:
+        fh.write(b)
+    v = core.start(core.Dataset.load(d)); v.ui()
+    return v
+
+
+def test_viewer_never_mixes_precursors(qapp, tmp_path):
+    v = _msn_viewer(qapp, tmp_path)
+    try:
+        assert v.ev.options[1][0] == 'event 2: MS2 +'
+        v.ev.value = 1
+        assert [o[1] for o in v.ms_prec.options] == [-1, 0, 1]      # all, 391.3, 413.5
+        v.ms_avg.value = 3
+        sel, tm, j, lo, hi = v.ms_scan()
+        mz, _ = v.ms_spectrum(sel[lo:hi])
+        assert len(mz) == 1                                          # one precursor's fragment only, though scans alternate
+        v.ms_prec.value = 1
+        assert len(v._ev_sel()) == 30 and len(v.ms_res[0]['t']) == 30
+        v.ms_prec.value = -1
+        assert len(v.ms_res[0]['t']) == 60
+    finally:
+        v.close()
+
+
+def test_viewer_search_jumps_to_the_scan(qapp, tmp_path):
+    v = _msn_viewer(qapp, tmp_path)
+    try:
+        v.sr_frag.value = '300.2'; v._ms_search()
+        assert len(v.sr_list.options) == 30
+        scan = v.sr_list.options[5][1]
+        v.sr_list.value = scan
+        assert v.ev.value == 1 and v.ms_t.value == pytest.approx(v.ds.source.t_min[scan], abs=1e-3)
+        v.ms_annot.value = True
+        v.ms_annot.value = False
+    finally:
+        v.close()

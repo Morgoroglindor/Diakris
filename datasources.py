@@ -43,6 +43,8 @@ def data_root(path):
     p = os.path.normpath(path)
     if os.path.isfile(p):
         parent = os.path.dirname(p)
+        if os.path.basename(p) == 'Analysis.yep':           # also alone, without its .d folder (the tablet opens single files)
+            return parent
         if parent.lower().endswith(('.d', '.raw')) and _kind(parent) is not None and _kind(p) in (None, 'ascii'):
             return parent
     return p
@@ -57,11 +59,14 @@ def _kind(path):
     p = os.path.normpath(path)
     low = p.lower()
     if os.path.isdir(p):
+        if os.path.isfile(os.path.join(p, 'Analysis.yep')):
+            return 'bruker'
         if low.endswith('.raw'):
             return 'waters' if (glob.glob(os.path.join(p, '_FUNC*')) or glob.glob(os.path.join(p, '_func*')) or
                                 glob.glob(os.path.join(p, '_HEADER*'))) else None
         if low.endswith('.d'):
-            if any(os.path.exists(os.path.join(p, n)) for n in ('analysis.tdf', 'analysis.baf', 'analysis.yep', 'Analysis.tdf', 'Analysis.baf')):
+            if any(os.path.exists(os.path.join(p, n)) for n in ('analysis.tdf', 'analysis.baf', 'analysis.yep', 'Analysis.tdf', 'Analysis.baf',
+                                                                'Analysis.yep')):
                 return 'bruker'
             return 'agilent'
         return None
@@ -797,13 +802,26 @@ class BafSource(Source):
             raise ValueError(f'No spectra in {self.data_file}.')
         self._set_ms([(t, [(m.astype(np.float32), i.astype(np.float32)) for m, i in sc]) for t, sc in r['events']])
         self.event_labels = r['labels']
+        self.precursor = np.concatenate([np.asarray(p, float) for p in r['precursors']])
+        self._profile_at = np.concatenate([np.asarray(p, np.int64) for p in r['profiles']]) if r.get('profiles') else None
+        self.has_profile = self._profile_at is not None and bool((self._profile_at >= 0).any())
         p = r['props']
         self.instrument = ' '.join(x for x in (p.get('InstrumentVendor'), p.get('InstrumentName')) if x)
         self.sample = p.get('SampleName', '')
         self.format = self._format(p)
-        self.unit_label = 'TIC (counts)'
-        self.note = ('MS only: the chromatogram panel shows the TIC (the wavelength axis is a placeholder); '
-                     + ', '.join(f'event {k + 1} = {lab}' for k, lab in enumerate(self.event_labels)) + '.')
+        import bruker_uv
+        try:
+            self._uv = bruker_uv.read_uv(self.path)
+        except (OSError, ValueError):
+            self._uv = []
+        names = ', '.join(f'event {k + 1} = {lab}' for k, lab in enumerate(self.event_labels))
+        if self._uv:
+            self.unit_label = 'Absorbance (mAU)'
+            wls = [f'{w_:.0f} nm' for _t, _y, w_ in self._uv if w_ is not None]
+            self.note = f"UV channels from HyStar ({', '.join(wls) or 'wavelength not recorded'}); MS: {names}."
+        else:
+            self.unit_label = 'TIC (counts)'
+            self.note = f'MS only: the chromatogram panel shows the TIC (the wavelength axis is a placeholder); {names}.'
 
     data_file = 'analysis.baf'
 
@@ -815,8 +833,14 @@ class BafSource(Source):
         return f'Bruker {p.get("InstrumentName") or ".d"} (BAF)'
 
     def _make_pda(self):
+        if self._uv:
+            return _pseudo_pda(self._uv)
         e = min(self.events); sel = self.events[e]
-        t, wl, A = _pseudo_pda([(self.t_min[sel], self.tic[sel].astype(float), None)])
+        tm, tic = self.t_min[sel], self.tic[sel].astype(float)
+        if len(sel) < 8:                                    # an infusion: the mass spectra are the data (the viewer needs 8 points)
+            t2 = np.linspace(tm[0], max(tm[-1], tm[0] + 0.07), 8); tic = np.interp(t2, tm, tic); tm = t2
+            self.note += f' Only {len(sel)} scan(s) in this event: the chromatogram is just a placeholder.'
+        t, wl, A = _pseudo_pda([(tm, tic, None)])
         return t, wl, A
 
 
@@ -828,10 +852,19 @@ class YepSource(BafSource):
 
     def _read(self):
         import bruker_yep
-        return bruker_yep.read_yep(self.path)
+        r = bruker_yep.read_yep(self.path)
+        if not self.path.lower().endswith('.d'):            # Analysis.yep alone: the folder's name says nothing
+            self.name = r['props'].get('SampleName') or 'Analysis'
+        return r
 
     def _format(self, p):
         return 'Bruker ion trap (YEP)'
+
+    def profile(self, i):
+        """The profile (m/z, intensity) of scan i, read on demand: profile data are bulky and rarely needed."""
+        import bruker_yep
+        at = int(self._profile_at[i])
+        return bruker_yep.read_profile(self.path, at) if at >= 0 else (np.zeros(0), np.zeros(0, np.float32))
 
 
 # ======================================================================================================== dispatcher
