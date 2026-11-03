@@ -2032,6 +2032,9 @@ class PDAApp:
         for c in compute:
             c.observe(S(lambda ch: self.refresh()), 'value')
         self.pk_colors.observe(S(lambda ch: self._set_peak_colors(ch['new'])), 'value')
+        for img, k in ((self.img_chrom, 'chrom'), (self.img_spec, 'spec'), (self.img_heat, 'heat'))  + (
+                ((self.img_msc, 'msc'), (self.img_mss, 'mss')) if self.ms_ok else ()):
+            img.on_context(S(lambda pos, k=k: self._plot_menu(k, pos)))
         for c in (self.lab_where, self.lab_text, self.lab_min, self.lab_max, self.lab_match, self.lab_tol, self.lab_lift):
             c.observe(S(lambda ch: self._labels_changed()), 'value')
         for c in (self.mode, self.show_bl, self.labels) + ((self.ms_norm,) if self.ms_ok else ()):
@@ -2905,12 +2908,76 @@ class PDAApp:
         if p:
             self.sv_dir.value = os.path.abspath(p)
 
+    # ---- right click on a plot: copy that one plot to the clipboard
+    def _plot_name(self, k):
+        name = self._fig_for(k)['label']
+        return name if name.startswith(('UV', 'MS')) else name[0].lower() + name[1:]
+
+    def _plot_menu(self, k, pos):
+        from PyQt6 import QtWidgets
+        name = self._plot_name(k)
+        m = QtWidgets.QMenu()
+        shown = m.addAction(f'Copy {name} as shown')
+        doc = m.addAction(f'Copy {name} as in Save figures ({int(self.sv_dpi.value)} dpi'
+                          + (', light theme)' if theme.is_dark() and SAVE_LIGHT else ')'))
+        got = m.exec(pos)
+        if got is shown or got is doc:
+            self._copy_plot(k, got is doc)
+
+    def _copy_plot(self, k, as_saved=False):
+        """Put plot k on the clipboard as a picture: the pixels on screen, or rendered like Save figures does."""
+        from PyQt6 import QtGui, QtWidgets
+        if as_saved:
+            buf = io.BytesIO()
+            self._export_look(lambda: self._save_one(k, buf, 'png', int(self.sv_dpi.value), False))
+            img = QtGui.QImage.fromData(buf.getvalue(), 'PNG')
+        else:
+            arr = np.ascontiguousarray(np.asarray(self._fig_for(k)['fig'].canvas.buffer_rgba()))
+            img = QtGui.QImage(arr.data, arr.shape[1], arr.shape[0], arr.shape[1] * 4, QtGui.QImage.Format.Format_RGBA8888).copy()
+        QtWidgets.QApplication.clipboard().setImage(img)
+        win = self.img_chrom.qw.window()
+        if win is not None and hasattr(win, 'statusBar'):
+            win.statusBar().showMessage(f"Copied the {self._plot_name(k)} ({img.width()} × {img.height()} px)", 5000)
+        return img
+
     @staticmethod
     def _unique(path):
         base, ext = os.path.splitext(path); n = 2
         while os.path.exists(path):
             path = f'{base}_{n}{ext}'; n += 1
         return path
+
+    def _export_look(self, fn):
+        """Run fn() with the look of saved figures (the light theme), then put the screen back as it was."""
+        relight = theme.is_dark() and SAVE_LIGHT              # figures are written with the light theme
+        if relight:
+            theme.set('light'); apply_style(STYLE); self.restyle()
+        try:
+            with mpl.rc_context({'pdf.fonttype': 42, 'ps.fonttype': 42, 'svg.fonttype': 'path'}):
+                return fn()
+        finally:
+            if relight:
+                theme.set('dark'); apply_style(STYLE); self.restyle()
+            self._heat_key = None                            # saving at another dpi leaves the Agg canvases stale: redraw
+            self.redraw(); self.draw_spec(); self.draw_ms_spec()
+
+    def _save_one(self, k, target, fmt, dpi, transparent):
+        """Write figure k (see _fig_for) to a path or file object, with the time cursor only if Save figures asks for it."""
+        d = self._fig_for(k); cur = d['cursor']; was = cur.get_visible() if cur is not None else None
+        if cur is not None: cur.set_visible(bool(self.sv_cursor.value))
+        gkey = {'chrom': 'C', 'msc': 'MC'}.get(k)
+        gprev = [(a, a.get_visible()) for a in self._gcur_artists(gkey)] if gkey else []
+        for a, v in gprev: a.set_visible(v and bool(self.sv_cursor.value))
+        try:
+            kw = dict(dpi=dpi, format=fmt, facecolor=theme.T['fig_bg'], transparent=transparent and fmt != 'jpg')
+            if fmt == 'jpg': kw['pil_kwargs'] = {'quality': 95}
+            if fmt == 'tiff': kw['pil_kwargs'] = {'compression': 'tiff_lzw'}
+            dest = target(d) if callable(target) else target
+            d['fig'].savefig(dest, **kw)
+        finally:
+            if cur is not None: cur.set_visible(was)
+            for a, v in gprev: a.set_visible(v)
+        return d, dest
 
     def save_figures(self):
         w.flush_later()
@@ -2919,37 +2986,19 @@ class PDAApp:
             self.sv_info.value = "<span class='pda-err'>Select at least one figure.</span>"; return
         folder = os.path.abspath(os.path.expanduser(self.sv_dir.value.strip().strip('"')))
         fmt, dpi = self.sv_fmt.value, int(self.sv_dpi.value); saved = []
-        relight = theme.is_dark() and SAVE_LIGHT              # figures are written with the light theme
-        if relight:
-            theme.set('light'); apply_style(STYLE); self.restyle()
-        try:
+
+        def write():
             os.makedirs(folder, exist_ok=True)
-            with mpl.rc_context({'pdf.fonttype': 42, 'ps.fonttype': 42, 'svg.fonttype': 'path'}):
-                for k in kinds:
-                    d = self._fig_for(k); cur = d['cursor']; was = cur.get_visible() if cur is not None else None
-                    if cur is not None: cur.set_visible(bool(self.sv_cursor.value))
-                    gkey = {'chrom': 'C', 'msc': 'MC'}.get(k)
-                    gprev = [(a, a.get_visible()) for a in self._gcur_artists(gkey)] if gkey else []
-                    for a, v in gprev: a.set_visible(v and bool(self.sv_cursor.value))
-                    try:
-                        path = self._unique(os.path.join(folder, f"{self.ds.source.name}_{d['tag']}.{fmt}"))
-                        kw = dict(dpi=dpi, format=fmt, facecolor=theme.T['fig_bg'], transparent=bool(self.sv_transp.value) and fmt != 'jpg')
-                        if fmt == 'jpg': kw['pil_kwargs'] = {'quality': 95}
-                        if fmt == 'tiff': kw['pil_kwargs'] = {'compression': 'tiff_lzw'}
-                        d['fig'].savefig(path, **kw)
-                    finally:
-                        if cur is not None: cur.set_visible(was)
-                        for a, v in gprev: a.set_visible(v)
-                    W, H = d['fig'].get_size_inches()
-                    saved.append(os.path.basename(path) + (f' ({round(W * dpi)} × {round(H * dpi)} px)' if fmt in ('png', 'jpg', 'tiff') else ''))
+            for k in kinds:
+                d, path = self._save_one(k, lambda d: self._unique(os.path.join(folder, f"{self.ds.source.name}_{d['tag']}.{fmt}")),
+                                         fmt, dpi, bool(self.sv_transp.value))
+                W, H = d['fig'].get_size_inches()
+                saved.append(os.path.basename(path) + (f' ({round(W * dpi)} × {round(H * dpi)} px)' if fmt in ('png', 'jpg', 'tiff') else ''))
+        try:
+            self._export_look(write)
         except Exception as ex:
             log.warning('Could not save figures', exc_info=True)
             self.sv_info.value = f"<span class='pda-err'>Could not save: {html.escape(str(ex))}</span>"
-        finally:
-            if relight:
-                theme.set('dark'); apply_style(STYLE); self.restyle()
-            self._heat_key = None                            # saving at another dpi leaves the Agg canvases stale: redraw
-            self.redraw(); self.draw_spec(); self.draw_ms_spec()
         if saved:
             self.sv_info.value = ("<div class='pda-note'>Saved in " + html.escape(folder) + ':<br>' + '<br>'.join(html.escape(x) for x in saved) + '</div>')
 

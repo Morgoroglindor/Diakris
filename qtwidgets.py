@@ -1460,6 +1460,8 @@ class _ImageView(QtWidgets.QWidget):
         self.resized = None                                # callable(width, height shown) after a size change
         self._fonts = {}
         self.handler = None                                # callable(dict) or None
+        self.context = None                                # callable(global QPoint) on a right click that is not a drag
+        self._rpress = None
         self._pend = None
         self._timer = QtCore.QTimer(self); self._timer.setSingleShot(True); self._timer.timeout.connect(self._flush)
         p = QSizePolicy(_POL.Expanding, _POL.Preferred); p.setHeightForWidth(True)
@@ -1582,6 +1584,7 @@ class _ImageView(QtWidgets.QWidget):
         return True
 
     def mousePressEvent(self, e):
+        self._rpress = e.position() if e.button() == Qt.MouseButton.RightButton else None
         if e.button() in self._BUTTONS and self._emit_now('mousedown', e):
             self.setCursor(Qt.CursorShape.ClosedHandCursor if e.button() != Qt.MouseButton.LeftButton
                            else Qt.CursorShape.SizeHorCursor)              # left: select a range, other buttons: pan
@@ -1594,6 +1597,10 @@ class _ImageView(QtWidgets.QWidget):
     def mouseReleaseEvent(self, e):
         if self._emit_now('mouseup', e):
             self.unsetCursor()
+        p, self._rpress = self._rpress, None
+        if (e.button() == Qt.MouseButton.RightButton and p is not None and self.context is not None
+                and (e.position() - p).manhattanLength() < 5):
+            self.context(e.globalPosition().toPoint())
 
     def mouseDoubleClickEvent(self, e):
         self._emit_now('dblclick', e)
@@ -1656,6 +1663,10 @@ class Image(Widget):
     def on_screen(self):
         """Is any of the image visible now (not scrolled away, not hidden)?"""
         return self.qw is not None and self.qw.isVisible() and not self.qw.visibleRegion().isEmpty()
+
+    def on_context(self, fn):
+        """Call fn(global QPoint) on a right click (a right drag is not one)."""
+        self.qw.context = fn
 
     def set_mouse_handler(self, fn):
         """Receive 'mousedown', 'mousemove', 'mouseup', 'mouseleave', 'dblclick' and 'wheel' events (None = off)."""
