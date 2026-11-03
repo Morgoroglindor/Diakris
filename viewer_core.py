@@ -536,21 +536,31 @@ def mark_band(ax, x, y, text, up=True, fs=None, color=None):
     ax.annotate(text, xy=(x, y), xytext=(5, 19 * s), textcoords='offset points', ha='left', va='center', fontsize=fs, **kw)
 
 
-def label_peaks(ax, marks, x0, x1, y0, y1, axw, axh, fs=None, fmt='{:.2f}'):
-    """Peak labels (priority, x, y, colour, below), most important first; a label that would overlap one
-    already drawn is skipped (the peak is still in the table)."""
+def label_peaks(ax, marks, x0, x1, y0, y1, axw, axh, fs=None, fmt='{:.2f}', lift=False):
+    """Peak labels (priority, x, y, colour, below[, text]), most important first; a label that would overlap one
+    already drawn is skipped (the peak is still in the table), or with lift=True raised on a leader line."""
     fs = STYLE['annot_size'] if fs is None else fs
     cw, ch, off = fs * 0.56 / 72 / axw, fs * 1.2 / 72 / axh, 2.5 / 72 / axh
     placed = []
-    for _, x, y, col, neg in sorted(marks, key=lambda m: -m[0]):
+    for m in sorted(marks, key=lambda m: -m[0]):
+        _, x, y, col, neg = m[:5]
         fx, fy = (x - x0) / (x1 - x0), (y - y0) / (y1 - y0)
-        txt = fmt.format(x); hw = len(txt) * cw / 2
-        box = (fx - hw, fx + hw, fy - off - ch, fy - off) if neg else (fx - hw, fx + hw, fy + off, fy + off + ch)
-        if any(box[0] < p[1] and p[0] < box[1] and box[2] < p[3] and p[2] < box[3] for p in placed):
+        txt = m[5] if len(m) > 5 else fmt.format(x); hw = len(txt) * cw / 2
+        box = None
+        for lev in range(6 if lift else 1):
+            d = off + lev * ch * 1.15
+            b = (fx - hw, fx + hw, fy - d - ch, fy - d) if neg else (fx - hw, fx + hw, fy + d, fy + d + ch)
+            if lev and (b[3] > 1.0 or b[2] < 0.0):
+                break
+            if not any(b[0] < p[1] and p[0] < b[1] and b[2] < p[3] and p[2] < b[3] for p in placed):
+                box = b; break
+        if box is None:
             continue
-        placed.append(box)
+        placed.append(box); pt = d * axh * 72
         ax.annotate(txt, (x, y), ha='center', va='top' if neg else 'bottom', fontsize=fs, color=col,
-                    xytext=(0, -2.5 if neg else 2.5), textcoords='offset points')
+                    xytext=(0, -pt if neg else pt), textcoords='offset points',
+                    arrowprops=dict(arrowstyle='-', lw=0.5, color=col, shrinkA=0, shrinkB=1.5,
+                                    relpos=(0.5, 1.0 if neg else 0.0)) if lev else None)
 
 
 def minor_ticks(ax, x=True, y=True):
@@ -655,7 +665,7 @@ class PDAApp:
                 'ms_bgm', 'ms_bg_gap', 'ms_bg_w', 'ms_bg_t0', 'ms_bg_t1', 'ms_bg_f', 'ms_bg_clean', 'ms_bg_show',
                 'fb_keep', 'fb_sort', 'sv_fmt', 'sv_dpi', 'sv_transp', 'sv_cursor', 'sv_dir',
                 'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt',
-                'ms_under')
+                'ms_under', 'lab_where', 'lab_text', 'lab_min', 'lab_max', 'lab_match', 'lab_tol', 'lab_lift', 'ms_k', 'ms_floor')
 
     def __init__(self, ds, dpi=100, shell=None, settings=None):
         """Viewer for the Dataset `ds`. `shell` is the output container shared by successive files; `settings`
@@ -698,6 +708,18 @@ class PDAApp:
         self.mode = w.Dropdown(options=['overlay', 'normalize', 'stack'], value='overlay', layout=px(120))
         self.labels = w.Checkbox(True, description='Label peaks', indent=False, layout=px(110))
         self.pk_colors = w.Checkbox(STYLE['peak_colors'], description='Each peak its own colour', indent=False, layout=px(190))
+        # ---- what the peak labels show (every peak stays in the table)
+        self.lab_where = w.Dropdown(options=[('UV and MS', 'both'), ('UV only', 'uv'), ('MS only', 'ms')], value='both',
+                                    layout=px(215), **D('Label', 45))
+        self.lab_text = w.Dropdown(options=[('retention time', 'rt'), ('peak number', 'num'), ('number + time', 'both')],
+                                   value='rt', layout=px(215), **D('as', 25))
+        self.lab_min = w.BoundedFloatText(value=0, min=0, max=100, step=1, layout=px(285),
+                                          **D('Only peaks above (% of tallest in view)', 215))
+        self.lab_max = w.BoundedIntText(value=0, min=0, max=500, layout=px(215), **D('At most (0 = all)', 140))
+        self.lab_match = w.Checkbox(False, description='MS: only peaks that have a UV peak within ±', indent=False, layout=px(300))
+        self.lab_tol = w.BoundedFloatText(value=0.15, min=0.01, max=2, step=0.05, layout=px(70))
+        self.lab_lift = w.Checkbox(False, description='Lift crowded labels on a leader line instead of leaving them out',
+                                   indent=False, layout=px(440))
         # ---- baseline + polarity (stored with each channel when you press 'Add channel')
         self.blm = w.Dropdown(options=['none', 'asls'], value='asls', layout=px(255), **D('Baseline'))
         self.lam = w.FloatSlider(value=7, min=3, max=10, step=0.5, continuous_update=False, readout_format='.1f',
@@ -762,6 +784,8 @@ class PDAApp:
             self.eic_tol = w.BoundedFloatText(value=0.01 if hires else 0.5, min=0.001, max=5, step=0.005 if hires else 0.05,
                                               layout=px(70))
             self.ms_norm = w.Checkbox(True, description='Normalize traces', indent=False, layout=px(140))
+            self.ms_k = w.BoundedFloatText(value=8, min=1, max=100, layout=px(65))
+            self.ms_floor = w.BoundedFloatText(value=2, min=0, max=100, step=1, layout=px(65))
             self.ms_blm = w.Dropdown(options=[('none', 'none'), ('asls', 'asls'), ('asls by segments', 'seg')], value='seg',
                                      layout=px(330), **D('MS baseline', 100))
             self.ms_p = w.BoundedFloatText(value=0.001, min=1e-5, max=0.5, step=0.001, layout=px(255), **D('Asymmetry p', 100))
@@ -1004,7 +1028,15 @@ class PDAApp:
                              'lower p makes it follow the lower envelope.'))
         detect = page(row(self.auto_on, self.prom_auto, self.k, w.Label('or fixed prominence (mAU)'), self.prom),
                       row(self.minw, self.base), self.smooth,
-                      row(self.win, self.btn_win_view, self.btn_win_full))
+                      row(self.win, self.btn_win_view, self.btn_win_full),
+                      *([row(w.Label('MS traces: threshold = k × noise σ, k ='), self.ms_k, w.Label('and at least'), self.ms_floor,
+                             w.Label('% of the tallest peak'))] if self.ms_ok else []),
+                      w.HTML("<div class='pda-sub'>Peak labels</div>"),
+                      row(self.lab_where, self.lab_text), row(self.lab_min, self.lab_max),
+                      *([row(self.lab_match, self.lab_tol, w.Label('min (after the MS delay)'))] if self.ms_ok else []),
+                      row(self.lab_lift),
+                      note('These only thin out the labels: every peak stays in the table. Peak numbers go in time order and '
+                           'are shared, so a UV peak and an MS peak within the ± tolerance get the same number.'))
         manual = page(row(self.mwin, self.btn_mwin_view),
                       row(self.btn_add, self.btn_undo, self.btn_clr), self.manual_info,
                       note('Manual windows are integrated on every channel and on the MS traces. '
@@ -2000,6 +2032,8 @@ class PDAApp:
         for c in compute:
             c.observe(S(lambda ch: self.refresh()), 'value')
         self.pk_colors.observe(S(lambda ch: self._set_peak_colors(ch['new'])), 'value')
+        for c in (self.lab_where, self.lab_text, self.lab_min, self.lab_max, self.lab_match, self.lab_tol, self.lab_lift):
+            c.observe(S(lambda ch: self._labels_changed()), 'value')
         for c in (self.mode, self.show_bl, self.labels) + ((self.ms_norm,) if self.ms_ok else ()):
             c.observe(S(lambda ch: self.redraw()), 'value')
         if self.ms_ok:
@@ -2015,8 +2049,10 @@ class PDAApp:
                 c.observe(S(lambda ch: self._ms_bg_changed()), 'value')
             self.btn_bg_ms.on_click(S(lambda _: self._ms_bg_before()))
             self._ms_bg_enable()
-            for c in (self.ms_blm, self.ms_lam, self.ms_p, self.ms_breaks):
+            for c in (self.ms_blm, self.ms_lam, self.ms_p, self.ms_breaks, self.ms_k, self.ms_floor):
                 c.observe(S(lambda ch: self.refresh_ms()), 'value')
+            self.ms_delay.observe(S(lambda ch: self._labels_changed() if self.lab_text.value != 'rt' or self.lab_match.value
+                                    else None), 'value')
             self.ms_showbl.observe(S(lambda ch: self.draw_ms_chrom()), 'value')
             self.ms_under.observe(S(self._rearrange), 'value')
             self.ms_t.observe(S(self._on_ms_t), 'value')
@@ -3038,7 +3074,7 @@ class PDAApp:
                 y = y - bl
             peaks = []
             if self.auto_on.value and len(y) > 5 and y.max() > 0:
-                thr = max(self.k.value * noise_sigma(y), 0.02 * float(y.max()))
+                thr = max(self.ms_k.value * noise_sigma(y), self.ms_floor.value / 100 * float(y.max()))
                 for q in auto_peaks(tm, y, thr, min_width_s=self.minw.value, smooth_n=self.smooth.value,
                                     t_range=tuple(self.win.value), baseline=self.base.value):
                     q['src'] = 'auto'; peaks.append(q)
@@ -3073,6 +3109,50 @@ class PDAApp:
         self._peak_rts = np.unique(np.round([q['rt'] for q in self.rows + self.ms_rows], 4))
         self.update_jump(); self.update_status()
         self.draw_ms_chrom(); self._export_preview()
+        self.table_box.value = self.table_html()
+
+    # ---- peak labels: which peaks, and their text
+    def _labels_changed(self):
+        self.redraw()
+        self.table_box.value = self.table_html()
+
+    def _peak_numbers(self):
+        """Shared peak numbers in time order, and the MS peaks that have a UV peak. UV peaks of different channels within
+        the label tolerance are one peak; an MS peak takes the number of the nearest such peak (after the MS delay)."""
+        tol = self.lab_tol.value; d = self.ms_delay.value if self.ms_ok else 0.0
+        groups = []                                          # [time, channels, peaks, has UV]
+        for q in sorted(self.rows, key=lambda q: q['rt']):
+            g = groups[-1] if groups else None
+            if g and q['rt'] - g[0] <= tol and q['ch'] not in g[1]:
+                g[1].add(q['ch']); g[2].append(q)
+            else:
+                groups.append([q['rt'], {q['ch']}, [q], True])
+        uv = list(groups); matched = set()
+        for q in sorted(self.ms_rows, key=lambda q: q['rt']):
+            t = q['rt'] - d
+            near = [g for g in uv if abs(g[0] - t) <= tol and q['ch'] not in g[1]]
+            if near:
+                g = min(near, key=lambda g: abs(g[0] - t)); g[1].add(q['ch']); g[2].append(q); matched.add(id(q))
+            else:
+                groups.append([t, {q['ch']}, [q], False])
+        nums = {id(q): n for n, g in enumerate(sorted(groups, key=lambda g: g[0]), 1) for q in g[2]}
+        return nums, matched
+
+    def _label_marks(self, marks, panel):
+        """The labels drawn on the 'uv' or 'ms' panel, after the label settings. marks: (priority, x, y, colour, below, peak)."""
+        if not marks or not self.labels.value or self.lab_where.value not in ('both', panel):
+            return []
+        nums, matched = self._peak_numbers()
+        if panel == 'ms' and self.lab_match.value:
+            marks = [m for m in marks if id(m[5]) in matched]
+        if marks and self.lab_min.value > 0:
+            top = max(m[0] for m in marks)
+            marks = [m for m in marks if m[0] >= self.lab_min.value / 100 * top]
+        marks = sorted(marks, key=lambda m: -m[0])[:self.lab_max.value or None]
+        how = self.lab_text.value
+        text = lambda q: (f"{q['rt']:.2f}" if how == 'rt' else str(nums.get(id(q), '')) if how == 'num'
+                          else f"{nums.get(id(q), '')} ({q['rt']:.2f})")
+        return [m[:5] + (text(m[5]),) for m in marks]
         self.table_box.value = self.table_html()
 
     # ---- mouse on the chromatograms and the mass spectrum: wheel = zoom, left drag = zoom to a range, right drag = pan,
@@ -3713,7 +3793,7 @@ class PDAApp:
                 pk[2].append(np.column_stack([q['ts'], bq])); pk[3].append('--' if q['src'] == 'auto' else ':')
                 if v0 <= q['rt'] <= v1:
                     neg = q.get('sign', 1) < 0
-                    marks.append((abs(q['height']) * s, q['rt'], (q['ys'].min() if neg else q['ys'].max()) * s + o, pc, neg))
+                    marks.append((abs(q['height']) * s, q['rt'], (q['ys'].min() if neg else q['ys'].max()) * s + o, pc, neg, q))
         if not fast:
             for cols_, polys, segs, lss in _pk.values():
                 if polys:
@@ -3721,7 +3801,7 @@ class PDAApp:
                     ax.add_collection(LineCollection(segs, colors=cols_, linewidths=0.8 * LW, linestyles=lss))
         for run, t2, y2 in self._cmp_pda_lines(mode, span):    # other runs, at the live channel
             ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=run['lw'] * LW, label=run['name'], zorder=1.9)
-        lab = self.labels.value and bool(marks)
+        marks = self._label_marks(marks, 'uv'); lab = bool(marks)
         y0, y1 = self._c_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
         self._g_note('C', lim=(y0, y1), xl=(v0, v1))
@@ -3733,7 +3813,7 @@ class PDAApp:
             ax.axvspan(a, b, color=ACCENT, alpha=0.10, lw=0)
             for x in (a, b): ax.axvline(x, color=ACCENT, lw=0.8, ls=':')
         if lab and not fast:
-            label_peaks(ax, marks, v0, v1, y0, y1, axw, AX_H)
+            label_peaks(ax, marks, v0, v1, y0, y1, axw, AX_H, lift=self.lab_lift.value)
         if not fast: minor_ticks(ax)
         ax2 = draw_gradient(ax, v0, v1, self.ds.grad, False)
         self._make_gcur(ax2, v0, v1, 'C')
@@ -3966,7 +4046,7 @@ class PDAApp:
                 pc = peak_color(k, col); pk[0].append(pc)
                 pk[1].append(np.column_stack([np.r_[q['ts'], q['ts'][::-1]], np.r_[q['ys'] * s, (q['base'] * s)[::-1]]]))
                 if v0 <= q['rt'] <= v1:
-                    marks.append((q['height'] * s, q['rt'], q['ys'].max() * s, pc, False))
+                    marks.append((q['height'] * s, q['rt'], q['ys'].max() * s, pc, False, q))
         if not fast:
             for cols_, polys in _pk.values():
                 if polys:
@@ -3974,12 +4054,12 @@ class PDAApp:
         for run, label, t2, y2 in self._cmp_ms_lines(norm, cs):
             ax.plot(t2, y2, color=run['color'], ls=run['ls'], lw=0.8 * run['lw'] * STYLE['line_scale'],
                     label=f"{run['name']}: {label}", zorder=1.9)
-        lab = self.labels.value and bool(marks)
+        marks = self._label_marks(marks, 'ms'); lab = bool(marks)
         y0, y1 = self._mc_ylim(v0, v1)
         ax.set_xlim(v0, v1); ax.set_ylim(y0, y1)
         self._g_note('MC', lim=(y0, y1), xl=(v0, v1))
         if lab and not fast:
-            label_peaks(ax, marks, v0, v1, y0, y1, axw, axh)
+            label_peaks(ax, marks, v0, v1, y0, y1, axw, axh, lift=self.lab_lift.value)
         if self.ms_res:
             legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.ms_res) + len(self._cmp_ms_traces()), 4),
                    borderaxespad=0.15, handlelength=1.6)
@@ -4219,6 +4299,7 @@ class PDAApp:
         tot = {}
         for q in rows: tot[q['ch']] = tot.get(q['ch'], 0) + abs(q['area_min'])
         n = {}; out = []; self._row_colors = []
+        nums = self._peak_numbers()[0] if self.lab_text.value != 'rt' else None
         for q in rows:
             n[q['ch']] = n.get(q['ch'], 0) + 1
             self._row_colors.append(peak_color(n[q['ch']] - 1, colors.get(q['ch'], INK)))
@@ -4228,6 +4309,8 @@ class PDAApp:
                         'area (unit*s)': round(q['area_s'], 3),
                         'area %': round(100 * abs(q['area_min']) / (tot[q['ch']] or 1), 2),   # % within its own channel
                         'FWHM (s)': round(q['fwhm_s'], 1)})
+            if nums is not None:
+                out[-1] = {'peak no.': nums.get(id(q), ''), **out[-1]}
         return pd.DataFrame(out)
 
     def table_html(self):
@@ -4243,7 +4326,7 @@ class PDAApp:
             for c, v in rec.items():
                 if c == 'channel':
                     cells.append(f"<td class='l'><span class='pda-sw' style='background:{col}'></span>{html.escape(str(v))}</td>")
-                elif c in left or c == '#':
+                elif c in left or c in ('#', 'peak no.'):
                     cells.append(f"<td class='{'l' if c in left else ''}'>{html.escape(str(v))}</td>")
                 else:
                     cells.append(f'<td>{fmt_num(v, self.TABLE_DEC.get(c, 3))}</td>')
