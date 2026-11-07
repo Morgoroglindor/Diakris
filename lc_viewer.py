@@ -42,6 +42,11 @@ HELP_HTML = f"""
 <li><b>Peaks</b> are integrated automatically (tab <i>Peak detection</i>) or in <i>Manual windows</i>. The same tab has a separate threshold for the MS traces, and <i>Peak labels</i>: label UV, MS or both, only peaks above a % of the tallest or the N largest, by time or by a peak number shared between UV and MS, only MS peaks with a UV peak nearby, or lift crowded labels on a leader line. Every peak stays in the table.</li>
 <li><b>Save figures</b> / <b>Export data</b> tabs write PNG, PDF, SVG, TIFF, JPG and CSV files.</li>
 <li><b>Mouse on the plots</b> (tab Spectrum, on by default), the same on the chromatograms, the UV-vis and the mass spectrum: the wheel zooms time / m/z around the pointer, ctrl+wheel or the wheel over the axis numbers zooms Y, <i>dragging with the left button across a range zooms into it</i>, dragging with the right button pans, a click on a chromatogram moves the cursor, double-click resets (<i>F</i>: every plot).</li>
+<li><b>Peak table</b>: S/N, resolution to the next peak (Rs), USP tailing, plates (N) and PDA <i>purity</i> (the spectra on both slopes against the apex; ⚠ under 990: something may co-elute).</li>
+<li><b>Peak names</b>: right click a peak on a chromatogram to name it and to add it to the <i>compound library</i> (retention time, UV-vis spectrum, λmax, m/z). Tab <i>Peak names</i> names the peaks of any run from the library.</li>
+<li><b>Formula</b> (tab MS): the m/z of an adduct, the error against the spectrum, its EIC, and the isotope pattern drawn on the mass spectrum.</li>
+<li><b>Split overlapping peaks</b> (tab Manual windows): Gaussian or EMG curves fitted in the window, each with its own area.</li>
+<li><b>Sessions</b> (File > Save / Open session): the file with everything you set up on it. <b>PDF report</b> (Ctrl+P): chromatograms, peak table and the spectra of every peak.</li>
 <li><b>Right click on a plot</b> copies that one plot to the clipboard, as shown on screen or as <i>Save figures</i> renders it (its dpi, light theme), ready to paste into Word or PowerPoint.</li>
 <li><b>MSn</b> (tab MS): each event is named (MS2 +). <i>Precursor</i> keeps only the scans of one isolated ion; scans are only ever averaged with scans of the same precursor. The search box finds scans by precursor, fragment or neutral loss; pick a result to show it.</li>
 <li><b>Mass spectrum</b> (tab MS): <i>Profile spectrum</i> where the file stores one; <i>Suggest ion types</i> tags isotopes, adducts, water loss and dimers from mass differences, and pairs [M+H]+ with [M-H]- in alternating runs (suggestions only). <i>m/z from clipboard</i> adds the EICs of a table copied from Kekulex. The delay between the UV detector and the MS is <i>MS delay</i>, under the MS plots.</li>
@@ -74,7 +79,7 @@ class LoadThread(QtCore.QThread):
 
 class MainWindow(QtWidgets.QMainWindow):
     # commands that need an open file: disabled on the start page
-    VIEWER_ACTS = ('browse', 'prev', 'next', 'export', 'figures', 'advisor', 'reset')
+    VIEWER_ACTS = ('browse', 'prev', 'next', 'export', 'figures', 'advisor', 'reset', 'save_session', 'report')
 
     def __init__(self, path=None):
         super().__init__()
@@ -122,6 +127,12 @@ class MainWindow(QtWidgets.QMainWindow):
             theme=('Switch light / dark', 'theme', 'Ctrl+Shift+L', 'Switch between the light and the dark theme (Ctrl+Shift+L)',
                    self.toggle_theme),
             reset=('&Reset zoom (whole run)', None, 'F', 'Show the whole run again, y automatic (F)', V('reset_zoom')),
+            open_session=('Open &session…', None, None, 'Open a saved session: the data file as you left it', self.open_session),
+            save_session=('Save s&ession…', None, 'Ctrl+Shift+S',
+                          'Save the file with its channels, windows, names, fits and settings as one session (Ctrl+Shift+S)',
+                          self.save_session),
+            report=('PDF &report…', None, 'Ctrl+P', 'A PDF with the chromatograms, the peak table and the spectra of every peak (Ctrl+P)',
+                    self.write_report),
             help=('&About / how to use', 'help', 'F1', 'How to use the program (F1)', self.show_help),
         )
         self.acts = {}
@@ -149,7 +160,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.recent_menu = m.addMenu('Open &recent')
         self.recent_menu.aboutToShow.connect(self._fill_recent)
         m.addSeparator()
-        m.addAction(A['export']); m.addAction(A['figures'])
+        m.addAction(A['open_session']); m.addAction(A['save_session'])
+        m.addSeparator()
+        m.addAction(A['export']); m.addAction(A['figures']); m.addAction(A['report'])
         m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')                # in a text field these keys keep their usual meaning
@@ -169,6 +182,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = tl.addAction('Open method &advisor (empty)'); a.triggered.connect(lambda: self._advisor())
         tl.addSeparator()
         a = tl.addAction('&Batch peak table…'); a.triggered.connect(self.open_batch)
+        tl.addAction(A['report'])
         h = self.menuBar().addMenu('&Help')
         h.addAction(A['help'])
         a = h.addAction('Open the &log folder'); a.triggered.connect(
@@ -403,6 +417,87 @@ class MainWindow(QtWidgets.QMainWindow):
         start = os.path.dirname(os.path.abspath(core.app.ds.source.path)) if core.app is not None else ''
         batch.BatchDialog(self, start).exec()
 
+    # ------------------------------------------------------------------------------------------ sessions, report
+    SESSION_FILTER = 'LC viewer session (*.lcvs);;All files (*)'
+
+    def save_session(self):
+        v = core.app
+        if v is None:
+            return
+        src = v.ds.source.path.rstrip('/' + os.sep)
+        start = os.path.splitext(src)[0] + '.lcvs'
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save session', start, self.SESSION_FILTER)
+        if not p:
+            return
+        try:
+            v.save_session(p)
+        except OSError as ex:
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not save the session:\n{ex}'); return
+        self.statusBar().showMessage(f'Session saved: {p}', 6000)
+
+    def open_session(self, path=None):
+        import json
+        if not path:
+            start = os.path.dirname(core.app.ds.source.path) if core.app is not None else ''
+            path, _ = QtWidgets.QFileDialog.getOpenFileName(self, 'Open session', start, self.SESSION_FILTER)
+            if not path:
+                return False
+        try:
+            with open(path, encoding='utf-8') as fh:
+                sess = json.load(fh)
+            if sess.get('format') != 'lcviewer-session':
+                raise ValueError('not an LC viewer session file')
+        except (OSError, ValueError) as ex:
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not read the session\n{path}\n\n{ex}'); return False
+        data = sess.get('data', '')
+        if not os.path.exists(data):                          # moved: next to the session file, or ask
+            near = os.path.join(os.path.dirname(os.path.abspath(path)), os.path.basename(data.rstrip('/\\')))
+            if os.path.exists(near):
+                data = near
+            else:
+                QtWidgets.QMessageBox.information(self, APP_NAME, f'The data file of this session was not found:\n{data}\n\n'
+                                                  'Please show where it is now.')
+                data = pick_file(self, os.path.dirname(os.path.abspath(path)))
+                if not data:
+                    return False
+        try:
+            ds = self._read(data)
+            QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+            try:
+                v, first = core.open_session(ds, sess)
+                if first:
+                    self.scroll.setWidget(v.ui().qw)
+                    self._viewer_acts(True)
+                    self._opened(v.ds.source)
+            finally:
+                QtWidgets.QApplication.restoreOverrideCursor()
+        except Exception as ex:
+            core.log.warning('Could not open session %s', path, exc_info=True)
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open the session\n{path}\n\n{type(ex).__name__}: {ex}')
+            return False
+        self.statusBar().showMessage(f'Session opened: {path}', 6000)
+        return True
+
+    def write_report(self):
+        v = core.app
+        if v is None:
+            return
+        src = v.ds.source.path.rstrip('/' + os.sep)
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'PDF report', os.path.splitext(src)[0] + '_report.pdf',
+                                                     'PDF (*.pdf)')
+        if not p:
+            return
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            n = v.report(p)
+        except Exception as ex:
+            core.log.warning('Could not write the report', exc_info=True)
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not write the report:\n{type(ex).__name__}: {ex}'); return
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self.statusBar().showMessage(f'Report written ({n} pages): {p}', 8000)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
+
     def open_folder(self):
         start = core.app._fb_folder if core.app is not None else os.path.dirname(next(iter(recent_files()), ''))
         p = QtWidgets.QFileDialog.getExistingDirectory(self, 'Open a data folder (Bruker / Agilent .d, Waters .raw)', start)
@@ -413,12 +508,16 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.information(self, APP_NAME, 'That folder is not a Bruker / Agilent .d or Waters .raw data folder.')
 
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() and any(datasources.is_data_path(u.toLocalFile()) for u in e.mimeData().urls()):
+        if e.mimeData().hasUrls() and any(datasources.is_data_path(u.toLocalFile()) or u.toLocalFile().lower().endswith('.lcvs')
+                                          for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
+            if p.lower().endswith('.lcvs'):
+                self.open_session(p)
+                break
             if datasources.is_data_path(p):
                 self.open_path(p)
                 break
@@ -459,8 +558,11 @@ def main(argv=None):
         return method_advisor.main(argv)
     app = make_app(argv)
     path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)     # none: the window opens on its start page
-    win = MainWindow(os.path.abspath(path) if path else None)
+    sess = next((a for a in argv[1:] if a.lower().endswith('.lcvs') and os.path.isfile(a)), None)
+    win = MainWindow(os.path.abspath(path) if path and not sess else None)
     win.show()
+    if sess:
+        QtCore.QTimer.singleShot(0, lambda: win.open_session(os.path.abspath(sess)))
     return app.exec()
 
 

@@ -29,7 +29,7 @@ def click(view, button, move=0):
 
 def test_right_click_opens_the_menu_of_that_plot_only(lcms, monkeypatch):
     v = lcms; got = []
-    monkeypatch.setattr(v, '_plot_menu', lambda k, pos: got.append(k))
+    monkeypatch.setattr(v, '_plot_menu', lambda k, pos, e=None: got.append(k))
     click(v.img_spec.qw, QtCore.Qt.MouseButton.RightButton)
     click(v.img_msc.qw, QtCore.Qt.MouseButton.RightButton)
     click(v.img_chrom.qw, QtCore.Qt.MouseButton.RightButton, move=30)     # a right drag pans: no menu

@@ -1600,7 +1600,7 @@ class _ImageView(QtWidgets.QWidget):
         p, self._rpress = self._rpress, None
         if (e.button() == Qt.MouseButton.RightButton and p is not None and self.context is not None
                 and (e.position() - p).manhattanLength() < 5):
-            self.context(e.globalPosition().toPoint())
+            self.context(e.globalPosition().toPoint(), self._event('context', e))
 
     def mouseDoubleClickEvent(self, e):
         self._emit_now('dblclick', e)
@@ -1665,7 +1665,7 @@ class Image(Widget):
         return self.qw is not None and self.qw.isVisible() and not self.qw.visibleRegion().isEmpty()
 
     def on_context(self, fn):
-        """Call fn(global QPoint) on a right click (a right drag is not one)."""
+        """Call fn(global QPoint, event dict as for the mouse handler) on a right click (a right drag is not one)."""
         self.qw.context = fn
 
     def set_mouse_handler(self, fn):

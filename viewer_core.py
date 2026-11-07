@@ -16,6 +16,8 @@ import icons
 from PyQt6 import QtCore
 import qtwidgets as w
 import theme
+import formula, library
+from peak_tools import peak_metrics, peak_purity, clean_apex, fit_window, PURITY_FLAG, PURITY_MIN_SN
 from matplotlib.figure import Figure
 from matplotlib.collections import PolyCollection, LineCollection
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -656,7 +658,7 @@ def fmt_num(v, nd):
 
 class PDAApp:
     TABLE_DEC = {'RT (min)': 3, 'start (min)': 3, 'end (min)': 3, 'height': 3, 'area (unit*min)': 4,
-                 'area (unit*s)': 3, 'area %': 2, 'FWHM (s)': 1}
+                 'area (unit*s)': 3, 'area %': 2, 'FWHM (s)': 1, 'S/N': 1, 'Rs': 2, 'tailing': 2, 'N': 0, 'purity': 0}
 
     # widget values carried over to the next file when "Keep channels and settings" is ticked
     SETTINGS = ('wl_s', 'bw', 'ref_on', 'ref_wl', 'ref_bw', 'blm', 'lam', 'pasym', 'pol', 'show_bl', 'show_live', 'mode',
@@ -665,7 +667,8 @@ class PDAApp:
                 'ms_bgm', 'ms_bg_gap', 'ms_bg_w', 'ms_bg_t0', 'ms_bg_t1', 'ms_bg_f', 'ms_bg_clean', 'ms_bg_show',
                 'fb_keep', 'fb_sort', 'sv_fmt', 'sv_dpi', 'sv_transp', 'sv_cursor', 'sv_dir',
                 'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt',
-                'ms_under', 'lab_where', 'lab_text', 'lab_min', 'lab_max', 'lab_match', 'lab_tol', 'lab_lift', 'ms_k', 'ms_floor')
+                'ms_under', 'lab_where', 'lab_text', 'lab_min', 'lab_max', 'lab_match', 'lab_tol', 'lab_lift', 'ms_k', 'ms_floor',
+                'lib_auto', 'lib_rt', 'lib_sim', 'lib_mz', 'fit_n', 'fit_shape', 'fm_txt', 'fm_add', 'fm_iso')
 
     def __init__(self, ds, dpi=100, shell=None, settings=None):
         """Viewer for the Dataset `ds`. `shell` is the output container shared by successive files; `settings`
@@ -674,6 +677,8 @@ class PDAApp:
         self.shell = shell if shell is not None else w.VBox(layout=w.Layout(width='100%'))
         self._root = None; self._links = []; self._pylinks = []; self._mslock = False; self._slock = False; self._cols = []
         self.manual = []; self.channels = []; self.res = []; self.rows = []; self.ms_res = []; self.ms_rows = []
+        self.names = []                                      # [dict(rt (PDA time), name, src 'user' / 'library', ...)]
+        self.fits = []                                       # [dict(win=(a, b), n, shape)]: windows split into fitted curves
         self.pins = []; self.bg = {}; self.dpi = dpi; self._lock = False; self._vlock = False; self._jlock = False
         self._lmax = None; self._row_colors = []; self._peak_rts = np.zeros(0); self._jump_rts = []; self._ready = False
         self.ms_ok = bool(getattr(self.ds.source, 'has_ms', False)) and len(self.ds.source.events) > 0
@@ -747,6 +752,26 @@ class PDAApp:
         self.btn_undo = w.Button(description='Remove last', layout=px(105))
         self.btn_clr = w.Button(description='Clear all', layout=px(85))
         self.manual_info = w.HTML()
+        # ---- splitting overlapping peaks (the manual window is split into fitted curves)
+        self.fit_n = w.BoundedIntText(value=2, min=1, max=8, layout=px(150), **D('Split into', 75))
+        self.fit_shape = w.Dropdown(options=[('Gaussian curves', 'gauss'), ('EMG curves (tailing)', 'emg')], value='gauss',
+                                    layout=px(190))
+        self.btn_fit = w.Button(description='Split peaks in this window', layout=px(200))
+        self.btn_fit_undo = w.Button(description='Undo last split', layout=px(125))
+        self.btn_fit_clr = w.Button(description='Clear splits', layout=px(100))
+        self.fit_info = w.HTML()
+        # ---- peak names and the compound library
+        self.nm_info = w.HTML()
+        self.btn_lib_name = w.Button(description='Name peaks from the library', layout=px(220))
+        self.btn_names_clr = w.Button(description='Clear all names', layout=px(130))
+        self.lib_auto = w.Checkbox(False, description='Name peaks from the library when a file opens', indent=False,
+                                   layout=px(340))
+        self.lib_rt = w.BoundedFloatText(value=1.0, min=0, max=60, step=0.1, layout=px(265), **D('RT tolerance (min, 0 = any)', 185))
+        self.lib_sim = w.BoundedFloatText(value=950, min=0, max=1000, step=5, layout=px(265), **D('Min. UV-vis similarity (of 1000)', 185))
+        self.lib_mz = w.BoundedFloatText(value=0.5, min=0.001, max=5, step=0.05, layout=px(265), **D('m/z tolerance', 185))
+        self.lib_list = w.Select(options=[], rows=6, layout=w.Layout(width='100%'))
+        self.btn_lib_del = w.Button(description='Remove from the library', layout=px(190))
+        self.lib_info = w.HTML()
         # ---- spectrum display
         self.sp_bw = w.BoundedFloatText(value=4.0, min=0, max=30, step=1, layout=px(240), **D('Smoothing (nm)'))
         self.sp_avg = w.BoundedIntText(value=1, min=0, max=20, layout=px(240), **D('Average ± spectra'))
@@ -786,6 +811,12 @@ class PDAApp:
             self.ms_norm = w.Checkbox(True, description='Normalize traces', indent=False, layout=px(140))
             self.ms_k = w.BoundedFloatText(value=8, min=1, max=100, layout=px(65))
             self.ms_floor = w.BoundedFloatText(value=2, min=0, max=100, step=1, layout=px(65))
+            self.fm_txt = w.Text(value='', placeholder='e.g. C24H26N2O13', continuous_update=False, layout=px(330),
+                                 **D('Formula', 100))
+            self.fm_add = w.Dropdown(options=formula.POSITIVE + formula.NEGATIVE, value='[M+H]+', layout=px(130))
+            self.fm_eic = w.Button(description='Add its EIC', layout=px(100))
+            self.fm_iso = w.Checkbox(True, description='Isotope pattern on the mass spectrum', indent=False, layout=px(270))
+            self.fm_info = w.HTML()
             self.ms_blm = w.Dropdown(options=[('none', 'none'), ('asls', 'asls'), ('asls by segments', 'seg')], value='seg',
                                      layout=px(330), **D('MS baseline', 100))
             self.ms_p = w.BoundedFloatText(value=0.001, min=1e-5, max=0.5, step=0.001, layout=px(255), **D('Asymmetry p', 100))
@@ -1006,6 +1037,9 @@ class PDAApp:
         self._hook_mouse()
         self.update_save_info()
         self.refresh(first=True)
+        self._push_names()
+        if self.lib_auto.value:
+            self.name_from_library(quiet=True)
         self._ready = True
         self.update_export_info(); self.update_style_info()
 
@@ -1040,7 +1074,17 @@ class PDAApp:
         manual = page(row(self.mwin, self.btn_mwin_view),
                       row(self.btn_add, self.btn_undo, self.btn_clr), self.manual_info,
                       note('Manual windows are integrated on every channel and on the MS traces. '
-                           'The pending window is shaded on the chromatogram while this tab is open.'))
+                           'The pending window is shaded on the chromatogram while this tab is open.'),
+                      w.HTML("<div class='pda-sub'>Split overlapping peaks</div>"),
+                      row(self.fit_n, self.fit_shape, self.btn_fit, self.btn_fit_undo, self.btn_fit_clr), self.fit_info,
+                      note('The same window is fitted with that many curves on every channel and MS trace; the curves '
+                           'replace the automatic peaks inside it, each with its own area. EMG curves suit tailing peaks.'))
+        peaknames = page(row(self.btn_lib_name, self.btn_names_clr, self.lib_auto), self.nm_info,
+                         row(self.lib_rt, self.lib_sim, self.lib_mz),
+                         w.HTML("<div class='pda-sub'>Compound library</div>"), self.lib_list, row(self.btn_lib_del), self.lib_info,
+                         note('Right click a peak on a chromatogram to name it, and then to add it to the library (its UV-vis '
+                              'spectrum, λmax, retention time and main m/z). A library compound names a peak of another run '
+                              'when the retention time, the UV-vis spectrum and the m/z all fit.'))
         spectrum = page(row(self.sp_bw, self.sp_avg), row(self.sp_norm, self.sp_mask),
                         row(self.sp_bg, self.sp_bgt, self.btn_bg_cur),
                         w.HTML("<div class='pda-note' style='margin-top:6px'><b>Axes.</b> Drag the two range sliders under the "
@@ -1048,10 +1092,11 @@ class PDAApp:
                         row(self.sp_xmin, self.sp_xmax), row(self.sp_ymin, self.sp_ymax),
                         row(self.sp_mouse), self.sp_mouse_note,
                         note('Pinned spectra are drawn with the same smoothing, averaging and subtraction as the cursor spectrum.'))
-        pages, names = [channel, baseline, detect, manual, spectrum], ['Channel', 'Baseline', 'Peak detection',
-                                                                      'Manual windows', 'Spectrum']
+        pages, names = [channel, baseline, detect, manual, spectrum, peaknames], ['Channel', 'Baseline', 'Peak detection',
+                                                                                 'Manual windows', 'Spectrum', 'Peak names']
         if self.ms_ok:
             pages.append(page(row(self.ev, self.ms_prec, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol, self.eic_clip),
+                              row(self.fm_txt, self.fm_add, self.fm_eic, self.fm_iso), self.fm_info,
                               row(self.ms_prof, self.ms_annot), self.ms_notes,
                               row(self.ms_blm, self.ms_p), self.ms_lam, self.ms_breaks, row(self.ms_showbl), self.ms_blinfo,
                               w.HTML("<div class='pda-sub'>Mass spectrum background</div>"), self.ms_bgm,
@@ -2034,7 +2079,7 @@ class PDAApp:
         self.pk_colors.observe(S(lambda ch: self._set_peak_colors(ch['new'])), 'value')
         for img, k in ((self.img_chrom, 'chrom'), (self.img_spec, 'spec'), (self.img_heat, 'heat'))  + (
                 ((self.img_msc, 'msc'), (self.img_mss, 'mss')) if self.ms_ok else ()):
-            img.on_context(S(lambda pos, k=k: self._plot_menu(k, pos)))
+            img.on_context(S(lambda pos, e=None, k=k: self._plot_menu(k, pos, e)))
         for c in (self.lab_where, self.lab_text, self.lab_min, self.lab_max, self.lab_match, self.lab_tol, self.lab_lift):
             c.observe(S(lambda ch: self._labels_changed()), 'value')
         for c in (self.mode, self.show_bl, self.labels) + ((self.ms_norm,) if self.ms_ok else ()):
@@ -2088,6 +2133,16 @@ class PDAApp:
         click(self.btn_undo, lambda: (self.manual.pop() if self.manual else None, self.refresh()))
         click(self.btn_clr, lambda: (self.manual.clear(), self.refresh()))
         click(self.btn_mwin_view, lambda: setattr(self.mwin, 'value', tuple(self.view.value)))
+        click(self.btn_fit, self.add_fit)
+        click(self.btn_fit_undo, lambda: (self.fits.pop() if self.fits else None, self.refresh()))
+        click(self.btn_fit_clr, lambda: (self.fits.clear(), self.refresh()))
+        click(self.btn_lib_name, self.name_from_library)
+        click(self.btn_names_clr, lambda: (self.names.clear(), self._names_changed()))
+        click(self.btn_lib_del, self._lib_remove)
+        if self.ms_ok:
+            click(self.fm_eic, self._formula_eic)
+            for c in (self.fm_txt, self.fm_add, self.fm_iso):
+                c.observe(S(lambda ch: self.draw_ms_spec()), 'value')
         click(self.btn_win_view, lambda: setattr(self.win, 'value', tuple(self.view.value)))
         click(self.btn_win_full, lambda: setattr(self.win, 'value', (float(self.ds.t[0]), float(self.ds.t[-1]))))
         click(self.btn_bg_cur, lambda: setattr(self.sp_bgt, 'value', float(self.tsel.value)))
@@ -2913,15 +2968,26 @@ class PDAApp:
         name = self._fig_for(k)['label']
         return name if name.startswith(('UV', 'MS')) else name[0].lower() + name[1:]
 
-    def _plot_menu(self, k, pos):
+    def _plot_menu(self, k, pos, e=None):
         from PyQt6 import QtWidgets
         name = self._plot_name(k)
-        m = QtWidgets.QMenu()
+        m = QtWidgets.QMenu(); acts = {}
+        q = self._peak_at(k, e)
+        if q is not None:
+            ms = k == 'msc'; nm = self.name_of(q, ms)
+            acts[m.addAction(f"Name the peak at {q['rt']:.2f} min…" if not nm else f"Rename “{nm}”…")] = \
+                lambda: self._ask_name(q, ms)
+            if nm:
+                acts[m.addAction(f'Remove the name “{nm}”')] = lambda: self.set_name(self._uv_time(q, ms), '')
+                acts[m.addAction(f'Add “{nm}” to the compound library')] = lambda: self.add_to_library(q, ms)
+            m.addSeparator()
         shown = m.addAction(f'Copy {name} as shown')
         doc = m.addAction(f'Copy {name} as in Save figures ({int(self.sv_dpi.value)} dpi'
                           + (', light theme)' if theme.is_dark() and SAVE_LIGHT else ')'))
         got = m.exec(pos)
-        if got is shown or got is doc:
+        if got in acts:
+            acts[got]()
+        elif got is shown or got is doc:
             self._copy_plot(k, got is doc)
 
     def _copy_plot(self, k, as_saved=False):
@@ -3056,8 +3122,14 @@ class PDAApp:
             self.ds.t, self.ds.wl, self.ds.A, self.active(), k=self.k.value, prom=None if self.prom_auto.value else self.prom.value,
             min_width_s=self.minw.value, smooth_n=self.smooth.value, t_range=tuple(self.win.value),
             baseline=self.base.value, auto=self.auto_on.value, manual=self.manual)
+        pda = self._has_pda()
         for r in self.res:
-            for q in r['peaks']: q['unit'] = 'mAU'
+            self._apply_fits(self.ds.t, r)
+            peak_metrics(r['peaks'], r['sigma'])
+            for q in r['peaks']:
+                q['unit'] = 'mAU'
+                pur = peak_purity(self.ds.t, self.ds.wl, self.ds.A, q) if pda else None
+                q['purity'] = pur['purity'] if pur else np.nan
         self.rows = [q for r in self.res for q in r['peaks']]
         self.compute_ms()
         if first:                                           # start at the biggest feature of the first channel
@@ -3068,6 +3140,7 @@ class PDAApp:
             self._ms_set(self.tsel.value + self.ms_delay.value)
         self._peak_rts = np.unique(np.round([q['rt'] for q in self.rows + self.ms_rows], 4))
         self.update_jump(); self.update_status()
+        self.fit_info.value = self._fit_text()
         self.manual_info.value = ("<div class='pda-lines'>Windows: " + ', '.join(f'{a:.2f}–{b:.2f} min' for a, b in self.manual)
                                   + '</div>' if self.manual else "<div class='pda-note'>No manual windows yet.</div>")
         self.redraw(); self.draw_spec(); self.draw_ms_spec()
@@ -3129,10 +3202,13 @@ class PDAApp:
                     q['src'] = 'auto'; peaks.append(q)
             for a, b in self.manual:
                 q = integrate_window(tm, y, a, b, baseline=self.base.value); q['src'] = 'manual'; peaks.append(q)
-            for q in peaks: q.update(sign=1, ch=label, unit='counts')
+            r = dict(label=label, t=tm, y=y, peaks=peaks, y_raw=y_raw, bl=bl, sigma=noise_sigma(y) if len(y) > 5 else 0.0)
+            self._apply_fits(tm, r); peaks = r['peaks']
+            for q in peaks: q.update(sign=1, ch=label, unit='counts', purity=np.nan)
             peaks.sort(key=lambda q: q['rt'])
-            col = INK if label == 'TIC' else PALETTE[i % len(PALETTE)]
-            self.ms_res.append(dict(label=label, t=tm, y=y, peaks=peaks, color=col, y_raw=y_raw, bl=bl))
+            peak_metrics(peaks, r['sigma'])
+            r['color'] = INK if label == 'TIC' else PALETTE[i % len(PALETTE)]
+            self.ms_res.append(r)
         self.ms_rows = [q for r in self.ms_res for q in r['peaks']]
 
 
@@ -3159,6 +3235,269 @@ class PDAApp:
         self.update_jump(); self.update_status()
         self.draw_ms_chrom(); self._export_preview()
         self.table_box.value = self.table_html()
+
+    # ---- peaks: fitted windows, names, the compound library, the formula on the mass spectrum, sessions, the report
+    def add_fit(self):
+        a, b = self.mwin.value
+        if b > a:
+            self.fits.append(dict(win=(float(a), float(b)), n=int(self.fit_n.value), shape=self.fit_shape.value))
+            self.refresh()
+
+    def _apply_fits(self, t, r):
+        """Replace the automatic peaks of trace r inside each split window by the fitted curves."""
+        for f in self.fits:
+            a, b = f['win']
+            comps, r2 = fit_window(t, r['y'], a, b, f['n'], f['shape'], baseline=self.base.value)
+            f.setdefault('r2', {})[r['label']] = r2
+            for q in comps:
+                q['ch'] = r['label']
+            if comps:
+                r['peaks'] = [q for q in r['peaks'] if not (q['src'] in ('auto', 'fit') and a <= q['rt'] <= b)] + comps
+        r['peaks'].sort(key=lambda q: q['rt'])
+
+    def _fit_text(self):
+        if not self.fits:
+            return "<div class='pda-note'>No split windows.</div>"
+        out = []
+        for f in self.fits:
+            r2 = [v for v in f.get('r2', {}).values() if v == v]
+            out.append(f"{f['win'][0]:.2f}–{f['win'][1]:.2f} min: {f['n']} {'EMG' if f['shape'] == 'emg' else 'Gaussian'} "
+                       f"curve(s)" + (f", R² {min(r2):.4f}" + ('' if len(r2) == 1 else f'–{max(r2):.4f}') if r2
+                                      else ', did not converge'))
+        return "<div class='pda-lines'>" + '<br>'.join(html.escape(s) for s in out) + '</div>'
+
+    def _uv_time(self, q, ms=False):
+        """The PDA time of a peak (an MS peak less the MS delay)."""
+        return q['rt'] - (self.ms_delay.value if ms and self.ms_ok else 0.0)
+
+    def name_of(self, q, ms=False):
+        """The name given to the peak, or '' (a name covers every trace within the label tolerance of its time)."""
+        if not self.names:
+            return ''
+        t = self._uv_time(q, ms); tol = self.lab_tol.value
+        best = min(self.names, key=lambda n: abs(n['rt'] - t))
+        return best['name'] if abs(best['rt'] - t) <= tol else ''
+
+    def set_name(self, t, name, src='user', **extra):
+        tol = self.lab_tol.value
+        self.names = [n for n in self.names if abs(n['rt'] - t) > tol]
+        if name.strip():
+            self.names.append(dict(rt=round(float(t), 4), name=name.strip(), src=src, **extra))
+            self.names.sort(key=lambda n: n['rt'])
+        self._names_changed()
+
+    def _names_changed(self):
+        self.redraw()
+        self.table_box.value = self.table_html()
+        self._push_names()
+
+    def _push_names(self):
+        if not self.names:
+            self.nm_info.value = "<div class='pda-note'>No named peaks. Right click a peak on a chromatogram to name it.</div>"
+        else:
+            def how(n):
+                if n['src'] != 'library':
+                    return 'named by you'
+                bits = [f"UV-vis {n['score']:.0f}" if n.get('score') == n.get('score') and n.get('score') is not None else '',
+                        f"m/z {n['mz']:.4g}" if n.get('mz') is not None else '']
+                return 'from the library (' + ', '.join(b for b in bits if b) + ')'
+            self.nm_info.value = ("<div class='pda-lines'>" + '<br>'.join(
+                f"<b>{html.escape(n['name'])}</b>&ensp;{n['rt']:.2f} min&ensp;<span class='pda-meta'>{html.escape(how(n))}</span>"
+                for n in self.names) + '</div>')
+        lib = library.load()
+        self._lock = True
+        self.lib_list.options = [(f"{e['name']}  ·  {e.get('rt', float('nan')):.2f} min"
+                                  + (f"  ·  λmax {', '.join(f'{x:.0f}' for x in e['lmax'])} nm" if e.get('lmax') else '')
+                                  + (f"  ·  m/z {e['mz']:.4g}" if e.get('mz') is not None else ''), e['name']) for e in lib]
+        self._lock = False
+        self.lib_info.value = (f"<div class='pda-note'>{len(lib)} compound(s) in {html.escape(library.default_path())}</div>")
+
+    def _peak_at(self, k, e):
+        """The peak under a right click on a chromatogram ('chrom' / 'msc'), or None."""
+        key = {'chrom': 'C', 'msc': 'MC'}.get(k)
+        if key is None or not e:
+            return None
+        p = self._ptr_g(key, e)
+        if p is None or p[0] != 'axes':
+            return None
+        (x0, x1), _ = self._lims_g(key); x = x0 + p[1] * (x1 - x0)
+        rows = self.rows if k == 'chrom' else self.ms_rows
+        near = [q for q in rows if q['start'] <= x <= q['end']] or [q for q in rows if abs(q['rt'] - x) <= 0.015 * (x1 - x0)]
+        return min(near, key=lambda q: abs(q['rt'] - x)) if near else None
+
+    def _ask_name(self, q, ms=False):
+        from PyQt6 import QtWidgets
+        old = self.name_of(q, ms)
+        txt, ok = QtWidgets.QInputDialog.getText(self.img_chrom.qw.window(), 'Peak name',
+                                                 f"Name of the peak at {q['rt']:.2f} min:", text=old)
+        if ok:
+            self.set_name(self._uv_time(q, ms), txt)
+
+    def _ms_ions_at(self, t, n=10):
+        """m/z of the n strongest ions of the shown MS event at time t (±1 scan averaged)."""
+        if not self.ms_ok:
+            return []
+        sel = self._ev_sel(); tm = self.ds.source.t_min[sel]
+        if not len(tm):
+            return []
+        j = int(np.argmin(abs(tm - t)))
+        sel, tm, j = self._same_precursor(self.ds.source, sel, tm, j)
+        mz, it = self.ms_spectrum(sel[max(0, j - 1):j + 2])
+        return [float(x) for x in mz[np.argsort(it)[::-1][:n]]] if len(mz) else []
+
+    def _has_pda(self):
+        """Real PDA spectra (not a placeholder wavelength axis holding detector traces or the TIC)?"""
+        return len(self.ds.wl) >= 5 and 'placeholder' not in (getattr(self.ds.source, 'note', '') or '')
+
+    def _uv_peak_near(self, t):
+        near = [q for q in self.rows if abs(q['rt'] - t) <= self.lab_tol.value and q.get('sign', 1) > 0]
+        return max(near, key=lambda q: abs(q['height'])) if near else None
+
+    def add_to_library(self, q, ms=False):
+        nm = self.name_of(q, ms); t = self._uv_time(q, ms)
+        uq = self._uv_peak_near(t) if self._has_pda() else None
+        wl, spec = clean_apex(self.ds.t, self.ds.wl, self.ds.A, uq) if uq is not None else (None, None)
+        ions = self._ms_ions_at(t + (self.ms_delay.value if self.ms_ok else 0.0))
+        mz = None
+        if ms and q['ch'].startswith('m/z '):                # an EIC peak: its own m/z
+            mz = float(q['ch'][4:])
+        elif self.ms_ok and ions:
+            eic = [v for v in self.eic_values() if any(abs(v - x) <= self.lib_mz.value for x in ions)]
+            mz = eic[0] if eic else ions[0]
+        e = library.make_entry(nm, uq['rt'] if uq is not None else t, wl, spec, mz,
+                               ions[:5], self._ev_polarity(self.ev.value) if self.ms_ok else '',
+                               os.path.basename(self.ds.source.path.rstrip('/' + os.sep)))
+        library.save(library.add(library.load(), e))
+        self._push_names()
+        self.msg.value = (f"<span class='pda-meta'>Added {html.escape(nm)} to the compound library"
+                          + (f" (λmax {', '.join(f'{x:.0f}' for x in e.get('lmax', []))} nm" if e.get('lmax') else ' (')
+                          + (f", m/z {mz:.4g})" if mz is not None else ')') + '</span>')
+
+    def _lib_remove(self):
+        v = self.lib_list.value
+        if v:
+            library.save([e for e in library.load() if e['name'] != v])
+            self._push_names()
+
+    def name_from_library(self, quiet=False):
+        """Name this run's peaks after the library: PDA peaks by retention time, UV-vis spectrum and m/z; without a PDA
+        the MS peaks by retention time and m/z."""
+        entries = library.load()
+        if not entries:
+            if not quiet:
+                self.msg.value = "<span class='pda-meta'>The compound library is empty: right click a named peak to add it.</span>"
+            return 0
+        d = self.ms_delay.value if self.ms_ok else 0.0; cands = []
+        if self._has_pda():
+            nums = self._peak_numbers()[0]; best = {}
+            for q in self.rows:
+                if q.get('sign', 1) > 0:
+                    n = nums.get(id(q))
+                    if n not in best or abs(q['height']) > abs(best[n]['height']):
+                        best[n] = q
+            for q in sorted(best.values(), key=lambda q: q['rt']):
+                wl, spec = clean_apex(self.ds.t, self.ds.wl, self.ds.A, q)
+                cands.append(dict(rt=q['rt'], wl=wl, spec=spec, ions=self._ms_ions_at(q['rt'] + d)))
+        elif self.ms_ok:
+            tic = [r for r in self.ms_res if r['label'] == 'TIC'] or self.ms_res[:1]
+            for q in (tic[0]['peaks'] if tic else []):
+                cands.append(dict(rt=q['rt'] - d, wl=None, spec=None, ions=self._ms_ions_at(q['rt'])))
+        found = library.match(entries, cands, self.lib_rt.value, self.lib_sim.value, self.lib_mz.value)
+        user = [n for n in self.names if n['src'] != 'library']
+        self.names = list(user); tol = self.lab_tol.value
+        for i, e, sc, hit in found:
+            t = cands[i]['rt']
+            if all(abs(n['rt'] - t) > tol for n in user):
+                self.names.append(dict(rt=round(float(t), 4), name=e['name'], src='library',
+                                       score=None if sc != sc else round(float(sc), 1), mz=hit))
+        self.names.sort(key=lambda n: n['rt'])
+        self._names_changed()
+        self.msg.value = f"<span class='pda-meta'>Library: {len(found)} peak(s) named, from {len(entries)} compound(s).</span>"
+        return len(found)
+
+    def _formula_ion(self):
+        txt = (self.fm_txt.value or '').strip() if self.ms_ok else ''
+        if not txt:
+            return None
+        try:
+            return formula.ion(txt, self.fm_add.value)
+        except (ValueError, KeyError) as ex:
+            return str(ex)
+
+    def _formula_eic(self):
+        ion = self._formula_ion()
+        if isinstance(ion, dict):
+            have = self.eic_values()
+            if all(abs(v - ion['mz']) > 1e-4 for v in have):
+                self.eic_txt.value = ', '.join([mz_text(v) for v in have] + [mz_text(round(ion['mz'], 4))])
+
+    def _draw_formula(self, ax, mz, it, P):
+        """The ion of the typed formula: its m/z (and the error against the spectrum) in the MS tab, its isotope pattern
+        (hollow markers, scaled to the measured monoisotopic ion) on the mass spectrum."""
+        ion = self._formula_ion()
+        if ion is None:
+            self.fm_info.value = ''; return
+        if isinstance(ion, str):
+            self.fm_info.value = f"<div class='pda-err'>{html.escape(ion)}</div>"; return
+        hr = getattr(self.ds.source, 'mz_grid', 20) > 100
+        tol = self.eic_tol.value; meas = ''
+        near = (np.abs(mz - ion['mz']) <= tol) if len(mz) else np.zeros(0, bool)
+        ref = float(it[near].max()) if near.any() else 0.0
+        if len(it) and ref < 0.01 * float(it.max()):        # noise: the ion is not in this spectrum
+            ref = 0.0
+        if ref > 0:
+            c = float(np.sum(mz[near] * it[near]) / np.sum(it[near])) if not hr else float(mz[near][np.argmax(it[near])])
+            meas = (f", measured {c:.4f} ({(c - ion['mz']) / ion['mz'] * 1e6:+.1f} ppm)" if hr
+                    else f", measured {c:.2f} (Δ {c - ion['mz']:+.2f})")
+        sgn = '+' if ion['z'] > 0 else '−'; z = abs(ion['z'])
+        iso = ', '.join(f"M+{k} {p:.1f} %" for k, (_m, p) in enumerate(ion['pattern'][1:4], 1))
+        self.fm_info.value = (f"<div class='pda-note'>{html.escape(ion['formula'])}<sup>{z if z > 1 else ''}{sgn}</sup>: "
+                              f"m/z {ion['mz']:.4f}{meas}" + (f"; isotopes {iso}" if iso else '')
+                              + ('' if ref > 0 or not len(mz) else '; not in this spectrum') + '</div>')
+        if ax is None or not self.fm_iso.value or ref <= 0:
+            return
+        xs = np.array([m for m, _p in ion['pattern']]); ys = np.array([p for _m, p in ion['pattern']]) / 100 * ref
+        ax.plot(np.repeat(xs, 3), np.column_stack([np.zeros_like(ys), ys, np.full_like(ys, np.nan)]).ravel(),
+                color='#D62728', lw=0.8 * P['line'], ls=':', zorder=2.5)
+        ax.plot(xs, ys, 'o', ms=4, mfc='none', mec='#D62728', mew=0.9, zorder=2.6, label=f"{ion['formula']} (calc.)")
+
+    # ---- sessions: the file and everything done on it, in one .lcvs file
+    def session(self):
+        def plain(o):
+            if isinstance(o, dict): return {k: plain(v) for k, v in o.items()}
+            if isinstance(o, (list, tuple)): return [plain(v) for v in o]
+            if isinstance(o, np.generic): return o.item()
+            return o
+        s = dict(format='lcviewer-session', version=1, data=os.path.abspath(self.ds.source.path),
+                 saved=time.strftime('%Y-%m-%d %H:%M'), settings=self.settings(), manual=[list(m) for m in self.manual],
+                 names=self.names, fits=[dict(win=list(f['win']), n=f['n'], shape=f['shape']) for f in self.fits],
+                 pins=list(self.pins), view=list(self.view.value), tsel=self.tsel.value)
+        if self.ms_ok:
+            s['ms_t'] = self.ms_t.value
+        return plain(s)
+
+    def restore(self, s):
+        """Put back what session() saved (the settings went in when the viewer was made)."""
+        self.manual = [tuple(m) for m in s.get('manual', [])]
+        self.names = [dict(n) for n in s.get('names', [])]
+        self.fits = [dict(win=tuple(f['win']), n=int(f['n']), shape=f['shape']) for f in s.get('fits', [])]
+        self.pins = [float(p) for p in s.get('pins', [])]
+        self.refresh()
+        if s.get('view'):
+            self.set_view(*s['view'], mark_custom=True)
+        if s.get('tsel') is not None:
+            self.tsel.value = float(min(max(s['tsel'], self.ds.t[0]), self.ds.t[-1]))
+        if self.ms_ok and s.get('ms_t') is not None and not self.ms_link.value:
+            self.ms_t.value = float(min(max(s['ms_t'], self.ms_t.min), self.ms_t.max))
+        self._names_changed()
+
+    def save_session(self, path):
+        with open(path, 'w', encoding='utf-8') as fh:
+            json.dump(self.session(), fh, indent=1)
+
+    def report(self, path):
+        import report
+        return report.write(self, path)
 
     # ---- peak labels: which peaks, and their text
     def _labels_changed(self):
@@ -3192,16 +3531,24 @@ class PDAApp:
         if not marks or not self.labels.value or self.lab_where.value not in ('both', panel):
             return []
         nums, matched = self._peak_numbers()
+        name = lambda q: self.name_of(q, ms=panel == 'ms')
+        named = [m for m in marks if name(m[5])]               # named peaks are always labelled
+        marks = [m for m in marks if not name(m[5])]
         if panel == 'ms' and self.lab_match.value:
             marks = [m for m in marks if id(m[5]) in matched]
         if marks and self.lab_min.value > 0:
-            top = max(m[0] for m in marks)
+            top = max(m[0] for m in marks + named)
             marks = [m for m in marks if m[0] >= self.lab_min.value / 100 * top]
         marks = sorted(marks, key=lambda m: -m[0])[:self.lab_max.value or None]
         how = self.lab_text.value
-        text = lambda q: (f"{q['rt']:.2f}" if how == 'rt' else str(nums.get(id(q), '')) if how == 'num'
-                          else f"{nums.get(id(q), '')} ({q['rt']:.2f})")
-        return [m[:5] + (text(m[5]),) for m in marks]
+
+        def text(q):
+            nm = name(q)
+            if nm:
+                return f"{nm} ({q['rt']:.2f})" if how == 'both' else nm
+            return (f"{q['rt']:.2f}" if how == 'rt' else str(nums.get(id(q), '')) if how == 'num'
+                    else f"{nums.get(id(q), '')} ({q['rt']:.2f})")
+        return [(m[0] * 1e6,) + m[1:5] + (text(m[5]),) for m in named] + [m[:5] + (text(m[5]),) for m in marks]
         self.table_box.value = self.table_html()
 
     # ---- mouse on the chromatograms and the mass spectrum: wheel = zoom, left drag = zoom to a range, right drag = pan,
@@ -4284,8 +4631,10 @@ class PDAApp:
             label_peaks(ax, [(it[k], mz[k], it[k], P['label_color'] or INK, False) for k in chosen], x0, x1, y0, y1,
                         G['axw'], axh, fs=P['annot_size'], fmt='{:.4f}' if not hr else '{:.1f}')
             self._ms_ion_notes(ax, mz, it, vis_, y1, P, hr, tm[j])
+            self._draw_formula(ax, mz, it, P)
         else:
             self.ms_notes.value = ''
+            self._draw_formula(None, mz, it, P)
         eic_cols = [r['color'] for r in self.ms_res if r['label'] != 'TIC']     # same colour as the EIC trace
         for i, v in enumerate(self.eic_values()):
             ax.axvline(v, color=eic_cols[i] if i < len(eic_cols) else 'tab:orange', lw=0.8 * STYLE['line_scale'], ls='--')
@@ -4349,6 +4698,7 @@ class PDAApp:
         for q in rows: tot[q['ch']] = tot.get(q['ch'], 0) + abs(q['area_min'])
         n = {}; out = []; self._row_colors = []
         nums = self._peak_numbers()[0] if self.lab_text.value != 'rt' else None
+        named = bool(self.names); ms_ids = {id(q) for q in self.ms_rows}
         for q in rows:
             n[q['ch']] = n.get(q['ch'], 0) + 1
             self._row_colors.append(peak_color(n[q['ch']] - 1, colors.get(q['ch'], INK)))
@@ -4358,6 +4708,10 @@ class PDAApp:
                         'area (unit*s)': round(q['area_s'], 3),
                         'area %': round(100 * abs(q['area_min']) / (tot[q['ch']] or 1), 2),   # % within its own channel
                         'FWHM (s)': round(q['fwhm_s'], 1)})
+            out[-1].update({'S/N': q.get('sn', np.nan), 'Rs': q.get('rs', np.nan), 'tailing': q.get('tailing', np.nan),
+                            'N': q.get('plates', np.nan), 'purity': q.get('purity', np.nan)})
+            if named:
+                out[-1] = {'name': self.name_of(q, id(q) in ms_ids), **out[-1]}
             if nums is not None:
                 out[-1] = {'peak no.': nums.get(id(q), ''), **out[-1]}
         return pd.DataFrame(out)
@@ -4367,14 +4721,22 @@ class PDAApp:
         if not len(df):
             return ("<div class='pda-note' style='padding:8px 10px'>No peaks above the threshold. Lower k in Peak detection, "
                     "widen the detection window, or integrate a manual window.</div>")
-        left = ('channel', 'unit', 'source')
-        head = ''.join(f"<th class='{'l' if c in left else ''}'>{html.escape(c)}</th>" for c in df.columns)
+        left = ('channel', 'unit', 'source', 'name')
+        tips = {'S/N': 'height / noise σ of the trace', 'Rs': 'resolution to the next peak of the same trace',
+                'tailing': 'USP tailing factor (at 5 % of the height)', 'N': 'theoretical plates, 5.54 (tR / w½)²',
+                'purity': f'PDA peak purity: spectra on both slopes vs the apex (1000 = same shape); flagged under '
+                          f'{PURITY_FLAG} when S/N ≥ {PURITY_MIN_SN}'}
+        head = ''.join(f"<th class='{'l' if c in left else ''}' title='{html.escape(tips.get(c, ''))}'>{html.escape(c)}</th>"
+                       for c in df.columns)
         body = []
         for rec, col in zip(df.to_dict('records'), self._row_colors):
             cells = []
             for c, v in rec.items():
                 if c == 'channel':
                     cells.append(f"<td class='l'><span class='pda-sw' style='background:{col}'></span>{html.escape(str(v))}</td>")
+                elif c == 'purity' and v == v and v < PURITY_FLAG and rec.get('S/N', 0) >= PURITY_MIN_SN:
+                    cells.append(f"<td class='pda-err' title='The spectrum changes across the peak: another compound may "
+                                 f"co-elute'>{v:.0f} ⚠</td>")
                 elif c in left or c in ('#', 'peak no.'):
                     cells.append(f"<td class='{'l' if c in left else ''}'>{html.escape(str(v))}</td>")
                 else:
@@ -4584,13 +4946,29 @@ def refresh_theme():
         app.restyle()
 
 
-def start(ds, dpi=120):
+def start(ds, dpi=120, settings=None):
     """The viewer of `ds` (a Dataset, or a path to read); call .ui() for its widget."""
     global app
     if not isinstance(ds, Dataset):
         ds = Dataset.load(ds)
     try:
-        app = PDAApp(ds, dpi=dpi)
+        app = PDAApp(ds, dpi=dpi, settings=settings)
     except Exception:
         ds.close(); raise
     return app
+
+
+def open_session(ds, sess):
+    """Show `ds` with a saved session (see PDAApp.session): in place of the open viewer, or as the first one.
+    Returns (viewer, first) - first: the caller still has to show viewer.ui()."""
+    global app
+    if app is None:
+        v = start(ds, settings=sess.get('settings')); first = True
+    else:
+        try:
+            v = PDAApp(ds, app.dpi, shell=app.shell, settings=sess.get('settings'))
+        except Exception:
+            ds.close(); raise
+        app._switch_to(v); first = False
+    v.restore(sess)
+    return v, first

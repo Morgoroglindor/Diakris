@@ -12,6 +12,9 @@ Files
                    Each viewer holds its open file in a Dataset (viewer.ds: source, t, wl, A, grad)
   qtwidgets.py     PyQt6 stand-ins for the ipywidgets classes the viewer uses
   lcd_reader.py, pda_tools.py   .lcd reader, chromatogram extraction + integration
+  peak_tools.py    S/N, Rs, USP tailing, plates, PDA peak purity, apex spectra, splitting peaks by curve fits
+  formula.py       formulas: monoisotopic m/z of adducts, isotope patterns;  library.py  the compound library (JSON)
+  report.py        the PDF report;  batch.py  the batch peak table
   applog.py        log file + crash dialog;  version.py  the version number (About box and installer)
   requirements.txt pinned versions of what the programs need; requirements-dev.txt adds PyInstaller + pytest
 
@@ -133,6 +136,25 @@ Speed (viewer)
   and widgets carry no stylesheets of their own (object names / roles instead), so Qt re-styles each widget only once.
   Typical (NeoBn_2, headless): cursor move 160 -> ~8 ms + spectra, full redraw 410 -> ~260 ms.
   The %B guide line / dot / label use the colour of the gradient curve (Gradient tab > "Same colour as the gradient curve").
+
+Peak table extras, names, library, formula, splitting, sessions, report (viewer)
+  Table columns S/N (height / noise σ), Rs (to the next peak of the same trace, 1.18 ΔtR / Σw½), tailing (USP, 5 % height),
+  N (5.54 (tR / w½)²) and purity (PDA spectra at half height on both slopes vs the apex, background-corrected cosine × 1000;
+  flagged under 990 when S/N >= 50, and only for real PDA data, not placeholder wavelength axes).
+  Right click a peak on a chromatogram: name / rename / remove the name, add to the compound library. Names replace the label
+  text and are always labelled; one name covers every trace within the label tolerance (MS peaks less the MS delay).
+  Library: %APPDATA%\LCViewer\compound_library.json (LCV_LIBRARY overrides), entries hold RT, the UV-vis spectrum on a 1 nm
+  grid (lamp lines bridged, 4 nm smoothing), λmax (bands >= 8 nm wide, >= 10 %), main m/z and 5 strongest ions. Tab "Peak
+  names": name peaks from the library (RT tolerance, min. UV similarity, m/z tolerance), optionally whenever a file opens.
+  Without PDA spectra the TIC peaks are matched by RT and m/z only.
+  MS tab, Formula: m/z of the chosen adduct, measured m/z (ppm on high-resolution data), Add its EIC, isotope pattern (one line
+  per nominal mass) as red markers scaled to the measured ion; not drawn when the ion is under 1 % of the spectrum.
+  Manual windows tab, Split overlapping peaks: the window is fitted with n Gaussian or EMG curves over a straight baseline on
+  every channel and MS trace; the curves replace the automatic peaks inside (src "fit"), area from the fitted curve.
+  File > Save session (.lcvs, JSON): data path, all settings, manual windows, splits, names, pins, view, cursors; Open session
+  (also by drag and drop or on the command line) looks next to the session file, then asks, if the data moved.
+  File > PDF report (Ctrl+P): chromatograms as Save figures draws them, the peak table, and per peak number the UV-vis spectrum
+  at the apex (λmax marked) beside the mass spectrum of the shown event.
 
 Compare runs (viewer, tab "Compare runs")
   Add other data files (or .D / .raw folders): each is drawn over the PDA chromatogram (at the live channel: wavelength,
