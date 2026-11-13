@@ -1020,6 +1020,10 @@ class PDAApp:
             b.add_class('pda-step')
         if settings:
             self.apply_settings(settings)
+        own = getattr(self.ds.source, 'defaults', None)     # detection defaults of the file type (GC-MS: narrow peaks),
+        if own and (not settings or settings.get('src_format') != self.ds.source.format):   # unless the last file was the same type
+            for k, val in own.items():
+                getattr(self, k).value = val
         # ---- figures
         img = lambda pct: w.Image(format='png', layout=w.Layout(width=f'{pct:.3f}%', height='auto', margin='0'))
         self.img_chrom, self.img_spec, self.img_heat = img(COL_L), img(COL_R), img(100)
@@ -1948,7 +1952,7 @@ class PDAApp:
 
     def _head_html(self):
         src = self.ds.source
-        kind = 'LC-MS' if self.ms_ok else ('PDA' if len(self.ds.wl) > 2 else 'Trace')
+        kind = ('GC-MS' if 'GC-MS' in self.ds.source.format else 'LC-MS') if self.ms_ok else ('PDA' if len(self.ds.wl) > 2 else 'Trace')
         fmt = getattr(src, 'format', '') or KIND_NAMES.get(kind_of(src.path) or '', '')
         bits = [f"{len(self.ds.t)} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min",
                 f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"]
@@ -2494,7 +2498,8 @@ class PDAApp:
 
     def settings(self):
         s = {k: getattr(self, k).value for k in self.SETTINGS if hasattr(self, k)}
-        s.update(channels=[dict(c) for c in self.channels], shown=tuple(self.chsel.value), tab=self.tabs.selected_index)
+        s.update(channels=[dict(c) for c in self.channels], shown=tuple(self.chsel.value), tab=self.tabs.selected_index,
+                 src_format=self.ds.source.format)
         return s
 
     def apply_settings(self, s):

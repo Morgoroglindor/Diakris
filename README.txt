@@ -88,6 +88,9 @@ MS baseline and mouse zoom (viewer)
 Supported data (datasources.py; the viewer and the method advisor open them all)
   Format                         Status
   Shimadzu .lcd                  own reader (PDA, LC-MS 2020, method %B programme) - tested on NeoBn_2.lcd
+  Shimadzu GCMSsolution .qgd     own reader (shimadzu_qgd.py, OLE 'GCMS Raw Data': scans, TIC, times); the TIC is the
+                                 chromatogram, peak detection defaults 0.5 s / 3 points for narrow GC peaks - tested on
+                                 Downloads\Alex_R.qgd (QP2010 + GC-2010, 2966 scans, every scan sums to the stored TIC)
   Agilent .D folders, .dx        via the 'rainbow' library: DAD .UV (3D), .CH channels, MSD .MS; pump timetable from acq.txt
                                  when present - tested on rainbow's sample folders
   Waters .raw folders            via 'rainbow': PDA (FUNC UV), MS functions, analog channels; gradient from _INLET.INF

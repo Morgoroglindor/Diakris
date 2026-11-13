@@ -241,7 +241,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if v is None:
             return
         src, f = v.ds.source, self.st_fields
-        kind = 'LC-MS' if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
+        kind = ('GC-MS' if 'GC-MS' in v.ds.source.format else 'LC-MS') if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
         f['file'].setText(f"{kind}  ·  {len(v.ds.t)} spectra  ·  {v.ds.t[-1]:.1f} min")
         f['time'].setText(f't = {v.tsel.value:.3f} min')
         gc = core.grad_curve(v.ds.grad)
@@ -321,7 +321,7 @@ class MainWindow(QtWidgets.QMainWindow):
         card = QtWidgets.QWidget(); card.setObjectName('pdaCard'); card.setMaximumWidth(560)
         lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(36, 30, 36, 30); lay.setSpacing(10)
         title = QtWidgets.QLabel(APP_NAME); title.setObjectName('pdaStartTitle')
-        sub = QtWidgets.QLabel('Open a data file to start: Shimadzu .lcd, Agilent .D, Waters .raw, mzML, ANDI .cdf, '
+        sub = QtWidgets.QLabel('Open a data file to start: Shimadzu .lcd and GC-MS .qgd, Agilent .D, Waters .raw, mzML, ANDI .cdf, '
                                'LabSolutions ASCII or CSV / TXT tables. You can also drag a file onto this window.')
         sub.setObjectName('pdaStartSub'); sub.setWordWrap(True)
         lay.addWidget(title); lay.addWidget(sub); lay.addSpacing(8)

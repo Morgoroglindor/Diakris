@@ -32,7 +32,8 @@ log = logging.getLogger('lcviewer')
 
 ORGANIC = re.compile(r'acetonitrile|methanol|isopropanol|propanol|ethanol|tetrahydrofuran|thf|mecn|meoh|acn|organic', re.I)
 ASCII_EXT = ('.csv', '.txt', '.tsv', '.asc')
-DATA_FILTER = ('Chromatography data (*.lcd *.cdf *.mzML *.raw *.dx *.csv *.txt *.tsv);;Shimadzu LabSolutions (*.lcd);;'
+DATA_FILTER = ('Chromatography data (*.lcd *.qgd *.cdf *.mzML *.raw *.dx *.csv *.txt *.tsv);;Shimadzu LabSolutions (*.lcd);;'
+               'Shimadzu GCMSsolution (*.qgd);;'
                'ANDI / netCDF (*.cdf);;mzML (*.mzML);;ASCII tables (*.csv *.txt *.tsv);;All files (*.*)')
 
 
@@ -73,6 +74,7 @@ def _kind(path):
     if not os.path.isfile(p):
         return None
     if low.endswith('.lcd'): return 'lcd'
+    if low.endswith('.qgd'): return 'qgd'
     if low.endswith('.cdf'): return 'andi'
     if low.endswith('.mzml'): return 'mzml'
     if low.endswith('.dx'): return 'dx'
@@ -85,7 +87,7 @@ def is_data_path(path):
     return kind_of(path) is not None
 
 
-KIND_NAMES = {'lcd': 'Shimadzu LabSolutions .lcd', 'agilent': 'Agilent .D folder', 'waters': 'Waters .raw folder',
+KIND_NAMES = {'lcd': 'Shimadzu LabSolutions .lcd', 'qgd': 'Shimadzu GCMSsolution .qgd', 'agilent': 'Agilent .D folder', 'waters': 'Waters .raw folder',
               'bruker': 'Bruker .d folder', 'dx': 'Agilent OpenLab .dx', 'thermo': 'Thermo .raw', 'andi': 'ANDI/netCDF .cdf',
               'mzml': 'mzML', 'labsolutions': 'LabSolutions ASCII export', 'ascii': 'ASCII table'}
 
@@ -387,6 +389,29 @@ class AndiSource(Source):
         self.note = 'MS-only file: the chromatogram panel shows the TIC (the wavelength axis is a placeholder).'
         self.unit_label = 'TIC (counts)'
         return t, wl, A
+
+
+class QgdSource(Source):
+    """Shimadzu GCMSsolution .qgd (GC-MS), read by shimadzu_qgd.py: the scans of one MS event; the chromatogram panel
+    shows the TIC."""
+    format = 'Shimadzu GCMSsolution (GC-MS)'
+    defaults = dict(minw=0.5, smooth=3)                     # GC peaks are 1-3 s wide: the LC defaults (3 s, 5 points) miss them
+
+    def __init__(self, path):
+        super().__init__(path)
+        import shimadzu_qgd
+        r = shimadzu_qgd.read_qgd(self.path)
+        if not r['scans']:
+            raise ValueError('No scans in this .qgd file.')
+        self._set_ms([(r['t_min'], r['scans'])])
+        self.tic = r['tic']
+        self.sample = r['sample']
+        self.event_labels = ['MS scan']
+        self.unit_label = 'TIC (counts)'
+        self.note = 'GC-MS: the chromatogram panel shows the TIC (the wavelength axis is a placeholder).'
+
+    def _make_pda(self):
+        return _pseudo_pda([(self.t_min, self.tic.astype(float), None)])
 
 
 # ======================================================================================================== mzML
@@ -878,6 +903,8 @@ def open_data(path):
         return RainbowSource(path, k)
     if k == 'andi':
         return AndiSource(path)
+    if k == 'qgd':
+        return QgdSource(path)
     if k == 'mzml':
         return MzmlSource(path)
     if k == 'labsolutions':
