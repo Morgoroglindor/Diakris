@@ -241,7 +241,7 @@ class MainWindow(QtWidgets.QMainWindow):
         if v is None:
             return
         src, f = v.ds.source, self.st_fields
-        kind = ('GC-MS' if 'GC-MS' in v.ds.source.format else 'LC-MS') if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
+        kind = ('GC-MS' if 'GC-MS' in getattr(v.ds.source, 'format', '') else 'LC-MS') if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
         f['file'].setText(f"{kind}  ·  {len(v.ds.t)} spectra  ·  {v.ds.t[-1]:.1f} min")
         f['time'].setText(f't = {v.tsel.value:.3f} min')
         gc = core.grad_curve(v.ds.grad)
