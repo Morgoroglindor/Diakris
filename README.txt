@@ -88,6 +88,8 @@ MS baseline and mouse zoom (viewer)
 Supported data (datasources.py; the viewer and the method advisor open them all)
   Format                         Status
   Shimadzu .lcd                  own reader (PDA, LC-MS 2020, method %B programme) - tested on NeoBn_2.lcd
+                                 .lcd without PDA data: the 2D detector channels (Chromatogram Ch1..Ch6, 'RC' 1D streams;
+                                 scale / unit / wavelength from Chromatogram Status) - tested on Desktop\Alexandre\Neos (254 nm)
   Shimadzu GCMSsolution .qgd     own reader (shimadzu_qgd.py, OLE 'GCMS Raw Data': scans, TIC, times); the TIC is the
                                  chromatogram, peak detection defaults 0.5 s / 3 points for narrow GC peaks - tested on
                                  Downloads\Alex_R.qgd (QP2010 + GC-2010, 2966 scans, every scan sums to the stored TIC)
