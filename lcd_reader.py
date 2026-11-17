@@ -4,7 +4,9 @@ lcd_reader.py - read Shimadzu LabSolutions .lcd files directly (LC-MS 2020 + PDA
 Reverse engineered from NeoBn_2.lcd; NOT an official format description. What is decoded:
   * MS raw data   (Mass Raw Data/*)       -> centroid spectra per scan, TIC, retention times, event id
   * PDA 3D data   (PDA 3D Raw Data/*)     -> time x wavelength matrix
-NOT decoded: the 'RC'-compressed 1D streams (e.g. 'Chromatogram Ch1' of the RF detector, 'Max Plot').
+  * 2D detector channels (LC Raw Data/Chromatogram Ch1..Ch6: UV-vis detector A/B, RF, analog inputs) -> traces,
+    used when a file has no PDA 3D data (decode_rc_1d below; checked on SPD files where the peaks match the run)
+NOT decoded: 'Max Plot', the background channels.
 
 Assumptions (check them against LabSolutions once):
   * m/z = raw uint16 / 20 (confirmed by ions falling on near-integer masses)
@@ -39,6 +41,38 @@ import olefile
 
 def _sx(v, bits):
     return v - (1 << bits) if v >> (bits - 1) else v
+
+
+def decode_rc_1d(b):
+    """A compressed 1D trace ('RC' stream, e.g. 'LC Raw Data/Chromatogram Ch1'). Header: 'RC\0\0', uint32 sampling
+    interval (ms), uint32 number of points, uint32 stream length, 8 zero bytes. Then segments of up to 256 points, each
+    framed by its byte length (uint16) before and after; inside, the first value is absolute and the rest are
+    differences, with the variable-length codes of the PDA blocks (top 3 bits = extra bytes). A byte 0x80-0x9f is a
+    prefix some detectors put before each value (seen as 0x82 on unused channels); it carries no value.
+    Returns (interval in ms, integer values)."""
+    tag, interval, n, _length = struct.unpack_from('<4sIII', b, 0)
+    if tag != b'RC\0\0':
+        raise ValueError('not an RC stream')
+    p = b[24:]; i = 0; out = []; got = 0
+    while i + 2 <= len(p) and got < n:
+        m = p[i:i + 2]; end = i + 2 + struct.unpack_from('<H', p, i)[0]; i += 2
+        seg = []
+        while i < end:
+            c = p[i] >> 5
+            if c == 4:
+                i += 1; continue
+            if c > 4:
+                raise ValueError(f'unexpected code 0x{p[i]:02x} in a 1D trace')
+            k = c + 1; v = p[i] & 0x1F
+            for j in range(1, k):
+                v = (v << 8) | p[i + j]
+            seg.append(_sx(v, 5 + 8 * (k - 1))); i += k
+        if p[i:i + 2] != m:
+            raise ValueError('segment length mismatch in a 1D trace')
+        i += 2
+        out.append(np.cumsum(seg, dtype=np.int64)); got += len(seg)
+    y = np.concatenate(out) if out else np.zeros(0, np.int64)
+    return interval, y[:n]
 
 
 class LCDFile:
@@ -190,8 +224,34 @@ class LCDFile:
             raise ValueError('trailing bytes in block')
         return np.concatenate(out).astype(float)
 
+    def chromatograms(self):
+        """The 2D detector channels with data: [dict(ch, t (min), y, wl (nm or None), unit)]. The scale comes from
+        'LC Raw Data/Chromatogram Status' (64 bytes per channel: float64 factor, multiplier and divisor at 16 / 24 / 32,
+        the unit at 40, the wavelength as float32 at 56). Flat channels (a detector input with nothing on it) are left out."""
+        st = self._read('LC Raw Data/Chromatogram Status') if self.ole.exists('LC Raw Data/Chromatogram Status') else b''
+        out = []
+        for ch in range(1, 7):
+            name = f'LC Raw Data/Chromatogram Ch{ch}'
+            if not self.ole.exists(name) or self.ole.get_size(name) <= 24:
+                continue
+            interval, raw = decode_rc_1d(self._read(name))
+            if len(raw) < 10 or np.ptp(raw[5:]) == 0:       # flat after the first points: an input with nothing on it
+                continue
+            fac, mul, div, unit, wl = 1.0, 1.0, 1.0, '', None
+            r = st[(ch - 1) * 64:ch * 64]
+            if len(r) == 64:
+                fac, mul, div = struct.unpack_from('<ddd', r, 16)
+                unit = r[40:48].split(b'\0')[0].decode('latin-1').strip()
+                w_ = struct.unpack_from('<f', r, 56)[0]
+                wl = float(w_) if 150 <= w_ <= 1100 else None
+            y = raw * ((fac or 1.0) * (mul or 1.0) / (div or 1.0))
+            out.append(dict(ch=ch, t=np.arange(len(raw)) * interval / 60000.0, y=y, wl=wl, unit=unit))
+        return out
+
     def _load_pda(self):
-        wt = np.frombuffer(self._read('PDA 3D Raw Data/Wavelength Table'), '<u4')
+        wt = np.frombuffer(self._read('PDA 3D Raw Data/Wavelength Table'), '<u4')             if self.ole.exists('PDA 3D Raw Data/Wavelength Table') else np.zeros(0, '<u4')
+        if not len(wt) or not wt[0]:                       # no PDA: the 2D detector channels, else the TIC
+            return self._traces_pda()
         nwl = int(wt[0]); wl = wt[1:1 + nwl] / 100.0
         raw = self._read('PDA 3D Raw Data/3D Raw Data')
         head = b'RC\x00\x00\x01\x00\x00\x00' + struct.pack('<I', nwl)
@@ -210,6 +270,23 @@ class LCDFile:
                 raise ValueError(f'PDA block {k}: {ex}')
         t = np.arange(len(pos)) * interval_ms / 60000.0
         return t, wl, (A * self.pda_scale).astype(np.float32)
+
+    def _traces_pda(self):
+        from datasources import _pseudo_pda                # lazy: datasources imports this module
+        chans = self.chromatograms()
+        if chans:
+            units = {c['unit'] for c in chans}
+            self.unit_label = f"Signal ({units.pop()})" if len(units) == 1 and '' not in units else 'Signal'
+            names = ', '.join(f"Ch{c['ch']}" + (f" {c['wl']:.0f} nm" if c['wl'] else '') for c in chans)
+            self.note = (f'No PDA spectra in this file: the detector channel(s) {names} are shown; the wavelength axis is a '
+                         'placeholder (spectra are not meaningful).')
+            return _pseudo_pda([(c['t'], c['y'], c['wl']) for c in chans])
+        if self.has_ms:
+            e = min(self.events); sel = self.events[e]
+            self.unit_label = 'TIC (counts)'
+            self.note = 'MS-only file: the chromatogram panel shows the TIC (the wavelength axis is a placeholder).'
+            return _pseudo_pda([(self.t_min[sel], self.tic[sel].astype(float), None)])
+        raise ValueError('This .lcd file holds no PDA data, no detector channel and no MS data.')
 
     # ------------------------------------------------------------------- export
     def export(self, folder='.', prefix=None):
