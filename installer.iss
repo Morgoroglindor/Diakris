@@ -54,5 +54,11 @@ Root: HKA; Subkey: "Software\Classes\LCViewer.lcd"; ValueType: string; ValueData
 Root: HKA; Subkey: "Software\Classes\LCViewer.lcd\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"; Tasks: assoc
 Root: HKA; Subkey: "Software\Classes\LCViewer.lcd\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""; Tasks: assoc
 
+; "Open in LC viewer" on the lab notebook's pages (lcviewer://open?server=…&dataset=…)
+Root: HKA; Subkey: "Software\Classes\lcviewer"; ValueType: string; ValueData: "URL:LC viewer (lab notebook)"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\lcviewer"; ValueType: string; ValueName: "URL Protocol"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\lcviewer\DefaultIcon"; ValueType: string; ValueData: "{app}\{#AppExe},0"
+Root: HKA; Subkey: "Software\Classes\lcviewer\shell\open\command"; ValueType: string; ValueData: """{app}\{#AppExe}"" ""%1"""
+
 [Run]
 Filename: "{app}\{#AppExe}"; Description: "Start LC viewer now"; Flags: nowait postinstall skipifsilent

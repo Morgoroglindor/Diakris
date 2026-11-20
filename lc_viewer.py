@@ -164,6 +164,9 @@ class MainWindow(QtWidgets.QMainWindow):
         m.addSeparator()
         m.addAction(A['export']); m.addAction(A['figures']); m.addAction(A['report'])
         m.addSeparator()
+        a = m.addAction('Send to the lab &notebook…'); a.setToolTip('Upload the open file to its sample in the lab notebook')
+        a.triggered.connect(self.send_to_notebook)
+        m.addSeparator()
         a = m.addAction('E&xit'); a.setShortcut(QtGui.QKeySequence.StandardKey.Quit); a.triggered.connect(self.close)
         nm = self.menuBar().addMenu('&Navigate')                # in a text field these keys keep their usual meaning
         self.nav_acts = []
@@ -388,7 +391,12 @@ class MainWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open\n{path}\n\n{type(ex).__name__}: {ex}')
             return False
 
+    def send_to_notebook(self):
+        import notebook_client
+        notebook_client.send_files(self, [getattr(self, '_current_path', None)], 'LC viewer', 'lc')
+
     def _opened(self, source):
+        self._current_path = source.path                    # for "Send to the lab notebook"
         self.setWindowTitle(f'{os.path.basename(source.path.rstrip("/" + os.sep))} - {APP_NAME}')
         add_recent(source.path)
         if core.app is not None:
@@ -558,6 +566,10 @@ def main(argv=None):
         return method_advisor.main(argv)
     app = make_app(argv)
     path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)     # none: the window opens on its start page
+    import notebook_client                                   # "Open in LC viewer" on the lab notebook: lcviewer://open?…
+    link = next((a for a in argv[1:] if notebook_client.is_link(a)), None)
+    if link:
+        path = notebook_client.open_link(link)
     sess = next((a for a in argv[1:] if a.lower().endswith('.lcvs') and os.path.isfile(a)), None)
     win = MainWindow(os.path.abspath(path) if path and not sess else None)
     win.show()
