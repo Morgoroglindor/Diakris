@@ -53,7 +53,7 @@ HELP_HTML = f"""
 <li><b>Mass spectrum</b> (tab MS): <i>Profile spectrum</i> where the file stores one; <i>Suggest ion types</i> tags isotopes, adducts, water loss and dimers from mass differences, and pairs [M+H]+ with [M-H]- in alternating runs (suggestions only). <i>m/z from clipboard</i> adds the EICs of a table copied from Kekulex. The delay between the UV detector and the MS is <i>MS delay</i>, under the MS plots.</li>
 <li><b>Batch</b> (<i>Tools &gt; Batch peak table</i>): the same peak in every file of a folder, one table, optional calibration line.</li>
 <li><b>MS baseline</b> (tab MS): the TIC / EIC traces can be baseline-corrected (asls, or asls between break points, which follows steps such as the TIC jump at high %B; break points are found automatically or typed).</li>
-<li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to method advisor</i> passes the run with its gradient and flow.</li>
+<li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to method advisor</i> passes the run with its gradient, flow, integrated and named peaks, PDA spectra and MS ions; <i>Send this run and the compared runs</i> adds the runs of the Compare runs tab. The advisor matches peaks between runs by spectrum, ions and name, maps the resolution, checks robustness and LC-MS conditions, and writes a PDF report.</li>
 <li><b>View &gt; Theme</b>: light, dark or follow the system. Saved figures stay light unless you tick <i>Save figures in the dark theme too</i>.</li>
 <li><b>Display</b> tab: fonts, sizes, colours. <i>Save style</i> writes <code>pda_style.json</code> in your user folder (%APPDATA%\\Diakris).</li>
 </ul>
@@ -80,7 +80,7 @@ class LoadThread(QtCore.QThread):
 
 class MainWindow(QtWidgets.QMainWindow):
     # commands that need an open file: disabled on the start page
-    VIEWER_ACTS = ('browse', 'prev', 'next', 'export', 'figures', 'advisor', 'reset', 'save_session', 'report')
+    VIEWER_ACTS = ('browse', 'prev', 'next', 'export', 'figures', 'advisor', 'advisor_all', 'reset', 'save_session', 'report')
 
     def __init__(self, path=None):
         super().__init__()
@@ -124,7 +124,11 @@ class MainWindow(QtWidgets.QMainWindow):
             figures=('&Save figures', 'figure', 'Ctrl+S', 'Save the figures ticked in the Save figures tab (Ctrl+S)',
                      self.save_figures),
             advisor=('Send chromatogram to &method advisor…', 'advisor', 'Ctrl+M',
-                     'Open the method advisor with this chromatogram and its gradient (Ctrl+M)', self.to_advisor),
+                     'Open the method advisor with this chromatogram, its peaks (with their names, spectra and ions) and its '
+                     'gradient (Ctrl+M)', self.to_advisor),
+            advisor_all=('Send this run and the &compared runs to the method advisor…', None, 'Ctrl+Shift+M',
+                         'This run and every shown run of the Compare runs tab, at the same channel (Ctrl+Shift+M)',
+                         self.to_advisor_all),
             theme=('Switch light / dark', 'theme', 'Ctrl+Shift+L', 'Switch between the light and the dark theme (Ctrl+Shift+L)',
                    self.toggle_theme),
             reset=('&Reset zoom (whole run)', None, 'F', 'Show the whole run again, y automatic (F)', V('reset_zoom')),
@@ -182,7 +186,7 @@ class MainWindow(QtWidgets.QMainWindow):
         a = vm.addAction('Save figures in the dark theme too'); a.setCheckable(True)
         a.toggled.connect(lambda on: setattr(core, 'SAVE_LIGHT', not on))
         tl = self.menuBar().addMenu('&Tools')
-        tl.addAction(A['advisor'])
+        tl.addAction(A['advisor']); tl.addAction(A['advisor_all'])
         a = tl.addAction('Open method &advisor (empty)'); a.triggered.connect(lambda: self._advisor())
         tl.addSeparator()
         a = tl.addAction('&Batch peak table…'); a.triggered.connect(self.open_batch)
@@ -276,13 +280,53 @@ class MainWindow(QtWidgets.QMainWindow):
         import method_advisor
         return method_advisor.launch(self, **kw)
 
-    def to_advisor(self):
-        """Open the method advisor with the first displayed channel (baseline-corrected trace) as a run."""
-        a = core.app
+    @staticmethod
+    def _advisor_extras(ds, delay=0.0):
+        """The PDA matrix and MS scans of a dataset for the advisor (it gives each peak its spectrum and main ions)."""
+        src = ds.source
+        note = getattr(src, 'note', '') or ''
+        pda = (ds.t, ds.wl, ds.A) if len(ds.wl) >= 5 and 'placeholder' not in note else None
+        ms = None
+        if getattr(src, 'has_ms', False) and src.events:
+            sel = src.events[min(src.events)]
+            ms = (np.asarray(src.t_min)[sel] - delay, [src.scans[i] for i in sel])
+        g = ds.grad or {}                                     # flow, %B programme and oven temperature of the file's method
+        return dict(pda=pda, ms=ms, flow=g.get('flow'), gradient=g.get('points'), temperature=g.get('temperature'))
+
+    def _advisor_run(self, a):
+        """The first displayed channel of viewer a (baseline-corrected trace) with its integrated, named peaks."""
         r = a.res[0]
-        g = a.ds.grad or {}                                   # flow and %B programme stored in the file's method
-        self._advisor(name=f"{a.ds.source.name} {r['label'].replace(' [live]', '')}", t=a.ds.t, y=r['y'],
-                      flow=g.get('flow'), gradient=g.get('points'))
+        peaks = [dict(rt=q['rt'], start=q['start'], end=q['end'], height=q['height'], area_min=q['area_min'],
+                      fwhm_s=q['fwhm_s'], name=a.name_of(q)) for q in r['peaks'] if q.get('sign', 1) > 0]
+        return dict(name=f"{a.ds.source.name} {r['label'].replace(' [live]', '')}", t=a.ds.t, y=r['y'], peaks=peaks,
+                    **self._advisor_extras(a.ds, a.ms_delay.value if a.ms_ok else 0.0))
+
+    def to_advisor(self):
+        """Open the method advisor with the first displayed channel as a run, with its peaks, spectra and gradient."""
+        self._advisor(runs=[self._advisor_run(core.app)])
+
+    def to_advisor_all(self):
+        """This run and the shown runs of the Compare runs tab, each at this run's first channel (the advisor finds
+        their peaks; their PDA spectra / MS ions match them to this run's)."""
+        from pda_tools import extract_chromatogram, correct_baseline
+        a = core.app
+        runs = [self._advisor_run(a)]
+        c = a.res[0]['channel']; skipped = []
+        for run in core.COMPARE:
+            if not run['on']:
+                continue
+            ds = run['ds']
+            if not (float(ds.wl[0]) - 2 <= c['center'] <= float(ds.wl[-1]) + 2):
+                skipped.append(run['name']); continue
+            y = extract_chromatogram(ds.wl, ds.A, c['center'], c['bw'], c.get('ref'), c.get('ref_bw'))
+            if c.get('bl_method', 'none') != 'none':
+                y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'])[0]
+            runs.append(dict(name=f"{run['name']} {c['center']:.0f} nm", t=ds.t, y=y, **self._advisor_extras(ds)))
+        if len(runs) == 1:
+            self.statusBar().showMessage('No compared runs are shown (tab Compare runs): only this run was sent.', 8000)
+        if skipped:
+            self.statusBar().showMessage(f"Not sent (no {c['center']:.0f} nm in their data): {', '.join(skipped)}", 10000)
+        self._advisor(runs=runs)
 
     # ------------------------------------------------------------------------------------------ files
     def _busy(self, text):

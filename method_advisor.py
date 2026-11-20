@@ -8,6 +8,9 @@ each run, and the column / system data. Two ways to get advice, both from the sa
   * "Advise"   - rule-of-thumb checks on the current run(s) (window, k*, critical pair, flow, pressure, equilibration);
   * "Optimise" - Linear Solvent Strength model fitted to the peaks (1 run: S estimated; 2+ runs with different
                  gradient times: S fitted per compound) and a search for the fastest method that reaches the target Rs.
+Also: peaks matched between runs by what they are (UV-vis spectrum, main ions, name), target peaks, runs at several
+temperatures / with another modifier, a resolution map, a robustness check, the dwell volume from the runs or a step
+run, LC-MS checks, the method as a LabSolutions time programme, and a PDF report.
 Predictions are approximate: always confirm with an experiment.
 """
 import os
@@ -23,6 +26,8 @@ from PyQt6 import QtCore, QtGui, QtWidgets
 from PyQt6.QtCore import Qt
 from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg
 from matplotlib.figure import Figure
+
+from dataclasses import replace
 
 import advisor_core as A
 import datasources
@@ -81,15 +86,21 @@ class OptThread(QtCore.QThread):
     done = QtCore.pyqtSignal(object)
     failed = QtCore.pyqtSignal(str)
 
-    def __init__(self, args):
+    def __init__(self, fn):
         super().__init__()
-        self.args = args
+        self.fn = fn
 
     def run(self):
         try:
-            self.done.emit(A.optimise(*self.args))
+            self.done.emit(self.fn())
         except Exception as ex:                            # pragma: no cover
             self.failed.emit(f'{type(ex).__name__}: {ex}')
+
+
+MATCH_MODES = [('automatic (spectrum, m/z, name when the runs have them; else order)', 'auto'),
+               ('order of elution', 'order'), ('peak area x flow', 'area'), ('spectrum / m/z / name', 'identity')]
+ADDITIVES = ['0.1% formic acid', '0.1% acetic acid', '10 mM ammonium formate', '10 mM ammonium acetate', '0.1% TFA',
+             '20 mM phosphate buffer', 'none']
 
 
 class AdvisorWindow(QtWidgets.QMainWindow):
@@ -101,6 +112,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             self.resize(1450, 900)
         self.runs, self.cur = [], -1
         self.fit = self.eff = self.opt = self.sets = None
+        self.others = {}                                    # organic modifier -> (runs, fit, eff) of runs in another modifier
+        self._map = None; self._robust = []
         self._lock = False
         self._thread = None
         self._advice_html = self._method_html = ''
@@ -115,6 +128,9 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         a = m.addAction('&Add chromatogram (CSV / .lcd)…'); a.setShortcut('Ctrl+O'); a.triggered.connect(self.add_files)
         a = m.addAction('Add Agilent .D / Waters .raw &folder…'); a.triggered.connect(self.add_folder)
         a = m.addAction('&Save suggested method (CSV)…'); a.setShortcut('Ctrl+S'); a.triggered.connect(self.save_method)
+        a = m.addAction('Save as LabSolutions &time programme (.txt)…'); a.triggered.connect(self.save_labsolutions)
+        a = m.addAction('&Copy as LabSolutions time programme'); a.setShortcut('Ctrl+Shift+C'); a.triggered.connect(self.copy_labsolutions)
+        a = m.addAction('Save advice &report (PDF)…'); a.setShortcut('Ctrl+P'); a.triggered.connect(self.save_report)
         m.addSeparator()
         a = m.addAction('E&xit'); a.triggered.connect(self.close)
         theme.add_menu(self, self.menuBar().addMenu('&View'))
@@ -144,25 +160,38 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         self.canvas = FigureCanvasQTAgg(self.fig)
         right.addWidget(self.canvas)
         self.out = QtWidgets.QTabWidget()
-        self.peak_tbl = QtWidgets.QTableWidget(0, 7)
-        self.peak_tbl.setHorizontalHeaderLabels(['use', 'tR (min)', 'FWHM (s)', 'area', 'height', 'Rs to next', 'apparent N'])
+        self.peak_tbl = QtWidgets.QTableWidget(0, 9)
+        self.peak_tbl.setHorizontalHeaderLabels(['use', 'target', 'name', 'tR (min)', 'FWHM (s)', 'area', 'height', 'Rs to next',
+                                                 'apparent N'])
+        self.peak_tbl.horizontalHeaderItem(1).setToolTip('Target peaks of run 1: the resolution goal then applies only to pairs '
+                                                         'that hold a target (minor peaks may overlap each other).')
+        self.peak_tbl.horizontalHeaderItem(2).setToolTip('Optional name (double click to type): runs are matched by name first.')
         self.peak_tbl.itemChanged.connect(self._peak_toggled)
         self.out.addTab(self.peak_tbl, 'Peaks of the selected run')
         self.advice = QtWidgets.QTextBrowser(); self.out.addTab(self.advice, 'Advice')
-        self.model_tbl = QtWidgets.QTableWidget(0, 7)
-        self.model_tbl.setHorizontalHeaderLabels(['#', 'tR in runs (min)', 'log kw', 'S', 'k* (run 1)', '%B at elution (run 1)', 'misfit (min)'])
+        self.model_tbl = QtWidgets.QTableWidget(0, 8)
+        self.model_tbl.setHorizontalHeaderLabels(['#', 'tR in runs (min)', 'log kw', 'S', 'k* (run 1)', '%B at elution (run 1)', 'misfit (min)',
+                                                  'B (K, temperature)'])
         self.out.addTab(self.model_tbl, 'Model fit')
         meth = QtWidgets.QWidget(); mv = QtWidgets.QVBoxLayout(meth)
         self.method_tbl = QtWidgets.QTableWidget(0, 3); self.method_tbl.setHorizontalHeaderLabels(['time (min)', '%B', 'flow (mL/min)'])
-        self.method_txt = QtWidgets.QTextBrowser(); self.method_txt.setMaximumHeight(150)
+        self.method_txt = QtWidgets.QTextBrowser(); self.method_txt.setMaximumHeight(170)
         mv.addWidget(self.method_txt); mv.addWidget(self.method_tbl)
+        r = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton('Copy as LabSolutions time programme'); b.clicked.connect(self.copy_labsolutions); r.addWidget(b)
+        b = QtWidgets.QPushButton('Copy table'); b.clicked.connect(self.copy_table); r.addWidget(b)
+        b = QtWidgets.QPushButton('Check robustness'); b.clicked.connect(self.check_robustness); r.addWidget(b)
+        r.addStretch(1); mv.addLayout(r)
         self.out.addTab(meth, 'Suggested method')
+        self.out.addTab(self._tab_map(), 'Resolution map')
+        self.robust = QtWidgets.QTextBrowser(); self.out.addTab(self.robust, 'Robustness')
         right.addWidget(self.out)
         right.setSizes([480, 380])
         split.addWidget(right)
         split.setSizes([470, 980])
         for t in (self.peak_tbl, self.model_tbl, self.method_tbl):
             t.horizontalHeader().setStretchLastSection(True)
+        self.METHOD_TAB = self.out.indexOf(meth)
         self.status = self.statusBar()
         self.status.showMessage('Add a chromatogram: File > Add chromatogram, or drag a CSV / .lcd onto the window.')
         self._redraw()
@@ -181,6 +210,12 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         self.r_flow = spin(0.01, 10, 1.0, 3, 0.05, 'mL/min')
         self.r_flow.valueChanged.connect(self._run_edited)
         f.addRow('Flow', self.r_flow)
+        self.r_temp = spin(5, 90, 30, 0, 5, 'degC'); self.r_org = QtWidgets.QComboBox(); self.r_org.addItems(['ACN', 'MeOH'])
+        self.r_temp.setToolTip('Column temperature of this run. Runs at two or more temperatures let the model use temperature too.')
+        self.r_org.setToolTip('Organic modifier (B) of this run. Runs in the other modifier are modelled separately and compared.')
+        self.r_temp.valueChanged.connect(self._run_edited); self.r_org.currentTextChanged.connect(self._run_edited)
+        rr = QtWidgets.QHBoxLayout(); rr.addWidget(self.r_temp); rr.addWidget(QtWidgets.QLabel('B is')); rr.addWidget(self.r_org)
+        f.addRow('Temperature', rr)
         self.grad = QtWidgets.QTableWidget(0, 2); self.grad.setHorizontalHeaderLabels(['time (min)', '%B'])
         self.grad.setMaximumHeight(150); self.grad.itemChanged.connect(self._run_edited)
         f.addRow('Gradient', self.grad)
@@ -222,13 +257,22 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         self.s_dwell = spin(0, 10, 0.8, 2, 0.1, 'mL'); self.s_t0 = spin(0, 30, 0, 3, 0.05, 'min (0 = calculate)')
         self.s_temp = spin(5, 90, 30, 0, 5, 'degC'); self.s_pmax = spin(50, 1500, 400, 0, 50, 'bar')
         self.s_dm = spin(0.1, 5, 1.0, 2, 0.1, 'x 1e-9 m2/s'); self.s_mw = spin(50, 3000, 300, 0, 50, 'g/mol')
-        self.s_match = QtWidgets.QComboBox(); self.s_match.addItems(['order of elution', 'peak area x flow'])
-        self.s_match.setToolTip('How peaks are paired between runs. Use area when the elution order changes between gradients '
-                                '(same injection = same area x flow).')
+        self.s_match = QtWidgets.QComboBox(); self.s_match.addItems([m[0] for m in MATCH_MODES])
+        self.s_match.setToolTip('How peaks are paired between runs. By what they are (UV-vis spectrum from the PDA, main ions '
+                                'from the MS, names) survives changes of elution order; area x flow when there is no spectrum.')
+        self.s_det = QtWidgets.QComboBox(); self.s_det.addItems(['UV / PDA', 'MS (ESI)'])
+        self.s_add = QtWidgets.QComboBox(); self.s_add.setEditable(True); self.s_add.addItems(ADDITIVES)
+        self.s_add.setToolTip('Mobile-phase additive or buffer (for the LC-MS checks). Type your own, e.g. "5 mM ammonium formate".')
         for lab, wd in (('Organic modifier (B)', self.s_org), ('Dwell volume', self.s_dwell), ('Measured t0', self.s_t0),
                         ('Temperature', self.s_temp), ('Pressure limit', self.s_pmax), ('Diffusion coefficient', self.s_dm),
-                        ('Typical molar mass', self.s_mw), ('Match peaks between runs by', self.s_match)):
+                        ('Typical molar mass', self.s_mw), ('Match peaks between runs by', self.s_match),
+                        ('Detector', self.s_det), ('Additive / buffer', self.s_add)):
             f.addRow(lab, wd)
+        r = QtWidgets.QHBoxLayout()
+        b = QtWidgets.QPushButton('Estimate from the runs'); b.clicked.connect(self.dwell_from_runs); r.addWidget(b)
+        b = QtWidgets.QPushButton('From a step run…'); b.clicked.connect(self.dwell_from_step); r.addWidget(b)
+        b.setToolTip('Select a run of a 0 -> 100% B step with a UV-absorbing B (e.g. 0.1% acetone in B), column replaced by a union.')
+        f.addRow('Dwell volume:', r)
         v.addWidget(g)
         v.addWidget(QtWidgets.QLabel('Dwell volume: from the instrument manual, or measure it with a 0 -> 100% B step\nof acetone/UV-absorbing B. '
                                      'Measured t0: first disturbance of the baseline\nor an unretained marker (uracil) at the flow of run 1.'))
@@ -244,12 +288,18 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         self.g_seg = QtWidgets.QCheckBox('Allow a two-slope gradient (slower slope in the middle)')
         self.g_fix = QtWidgets.QCheckBox('Keep the flow of run 1 (change only the gradient)')
         self.g_eq = spin(2, 30, 8, 0, 1, 'column volumes')
+        self.g_tvary = QtWidgets.QCheckBox('Let the temperature vary (needs runs at two or more temperatures)')
+        self.g_tmin = spin(5, 90, 25, 0, 5, 'degC'); self.g_tmax = spin(5, 90, 60, 0, 5, 'degC')
         for lab, wd in (('Minimum resolution (neighbours)', self.g_rs), ('Last peak before', self.g_time),
                         ('Flow range, from', self.g_fmin), ('to', self.g_fmax), ('%B limits, from', self.g_pmin), ('to', self.g_pmax),
                         ('Re-equilibration', self.g_eq)):
             f.addRow(lab, wd)
-        f.addRow('', self.g_seg); f.addRow('', self.g_fix)
+        f.addRow('', self.g_seg); f.addRow('', self.g_fix); f.addRow('', self.g_tvary)
+        tr = QtWidgets.QHBoxLayout(); tr.addWidget(self.g_tmin); tr.addWidget(QtWidgets.QLabel('to')); tr.addWidget(self.g_tmax)
+        f.addRow('Temperature range', tr)
         v.addWidget(g)
+        v.addWidget(QtWidgets.QLabel('Target peaks: tick "target" in the peak table of run 1 to aim the resolution goal at them\n'
+                                     '(pairs without a target may overlap). None ticked: every pair counts.'))
         v.addWidget(QtWidgets.QLabel('Advise: checks the run(s) against rules of thumb.\nOptimise: fits the retention model to your peaks and\n'
                                      'searches %B start/end, gradient time and flow for the\nshortest method that meets the targets within the pressure limit.'))
         v.addStretch(1)
@@ -277,11 +327,27 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def system(self):
         r = self.runs[0] if self.runs else None
         return A.System(self.s_dwell.value(), self.s_temp.value(), self.s_org.currentText(), self.s_dm.value() * 1e-9,
-                        self.s_pmax.value(), self.s_mw.value(), self.s_t0.value(), r.flow if r else 0.0)
+                        self.s_pmax.value(), self.s_mw.value(), self.s_t0.value(), r.flow if r else 0.0,
+                        'MS' if self.s_det.currentIndex() == 1 else 'UV', self.s_add.currentText())
+
+    def targets(self):
+        """Compound indices (run 1's ticked peaks, in time order) marked as targets."""
+        if not self.runs:
+            return ()
+        return tuple(i for i, p in enumerate(self.runs[0].used()) if p.get('target'))
 
     def goals(self):
         return A.Goals(self.g_rs.value(), self.g_time.value(), self.g_fmin.value(), self.g_fmax.value(), self.g_pmin.value() / 100,
-                       self.g_pmax.value() / 100, self.g_seg.isChecked(), self.g_eq.value(), self.g_fix.isChecked())
+                       self.g_pmax.value() / 100, self.g_seg.isChecked(), self.g_eq.value(), self.g_fix.isChecked(),
+                       self.targets(), self.g_tvary.isChecked(), self.g_tmin.value(), self.g_tmax.value())
+
+    def match_mode(self):
+        return MATCH_MODES[self.s_match.currentIndex()][1]
+
+    def main_runs(self):
+        """The runs in run 1's organic modifier (the ones the main model is fitted to)."""
+        sy = self.system(); org = A.run_organic(self.runs[0], sy)
+        return [r for r in self.runs if A.run_organic(r, sy) == org]
 
     def _preset(self, name):
         p = COLUMN_PRESETS.get(name)
@@ -313,13 +379,19 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             if datasources.kind_of(path) not in (None, 'ascii'):          # .lcd, Agilent / Waters folders, .cdf, mzML, Thermo / Bruker (converted)
                 from pda_tools import extract_chromatogram
                 with datasources.open_data(path) as src:
-                    t, wl, Am = src.pda(); note = src.note; grad = src.method_gradient()
+                    t, wl, Am = src.pda(); note = getattr(src, 'note', ''); grad = src.method_gradient()
                     if note: self.status.showMessage(note, 12000)
+                    pda = (t, wl, Am) if len(wl) >= 5 and 'placeholder' not in (note or '') else None
+                    ms = None
+                    if getattr(src, 'has_ms', False) and src.events:
+                        sel = src.events[min(src.events)]
+                        ms = (np.asarray(src.t_min)[sel], [src.scans[i] for i in sel])
                     d = LcdPicker(self)
                     if not d.exec(): return
                 y = extract_chromatogram(wl, Am, d.wl.value(), d.bw.value())
                 name = f'{src.name} {d.wl.value():.0f} nm' if wl[-1] - wl[0] > 5 else src.name
-                self.add_run_arrays(name, t, y, (grad or {}).get('flow'), (grad or {}).get('points'))
+                g = grad or {}
+                self.add_run_arrays(name, t, y, g.get('flow'), g.get('points'), pda=pda, ms=ms, temperature=g.get('temperature'))
                 return
             else:
                 df = A.load_table(path)
@@ -335,18 +407,30 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             return
         self.add_run_arrays(name, t, y)
 
-    def add_run_arrays(self, name, t, y, flow=None, gradient=None):
+    def add_run_arrays(self, name, t, y, flow=None, gradient=None, peaks=None, pda=None, ms=None, temperature=None,
+                       organic=None):
         """Add a chromatogram given as arrays (also used by Diakris's 'Send to method advisor').
-        gradient: optional [(min, %B), ...] (the viewer passes the programme stored in the .lcd method)."""
+        gradient: optional [(min, %B), ...] (the viewer passes the programme stored in the .lcd method).
+        peaks: integrated peaks (dicts with rt, start, end, height, area_min, fwhm_s and an optional name) to use instead
+        of detecting them here; pda (t, wl, A) / ms (t_min, scans): the run's spectra, so peaks are matched by what they are."""
         t = np.asarray(t, float); y = np.asarray(y, float)
         prev = self.runs[-1] if self.runs else None
         prog = (A.Program([(a, b / 100.0) for a, b in gradient]) if gradient else
                 A.Program(prev.program.as_table()) if prev else A.Program([(0, 0.05), (min(20.0, float(t[-1]) * 0.8), 0.95)]))
-        run = A.Run(name, t, y, flow if flow else (prev.flow if prev else 1.0), prog)
+        run = A.Run(name, t, y, flow if flow else (prev.flow if prev else 1.0), prog,
+                    temperature=temperature if temperature else (prev.temperature if prev else None),
+                    organic=organic or (prev.organic if prev else None), pda=pda, ms=ms)
         self.runs.append(run)
         self.run_list.addItem(name)
         self.run_list.setCurrentRow(len(self.runs) - 1)
-        self._detect(run)
+        if peaks:
+            run.peaks = [dict(rt=float(p['rt']), start=float(p['start']), end=float(p['end']), height=float(p['height']),
+                              area_min=float(p['area_min']), fwhm_s=float(p['fwhm_s']), use=True, name=p.get('name') or '')
+                         for p in peaks if p.get('height', 0) > 0]
+            run.noise = float(A.noise_sigma(y)) if A.noise_sigma else 0.0
+            A.peak_features(run)
+        else:
+            self._detect(run)
         self._show_peaks(); self._redraw()
         self.status.showMessage(f'{name}: {len(run.peaks)} peaks. Enter the flow and gradient used for this run (tab 1).')
         self.show(); self.raise_(); self.activateWindow()
@@ -355,7 +439,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         i = self.run_list.currentRow()
         if i >= 0:
             self.runs.pop(i); self.run_list.takeItem(i)
-            self.fit = self.opt = None
+            self.fit = self.opt = None; self.others = {}
             self._select_run(self.run_list.currentRow())
 
     def _select_run(self, i):
@@ -364,6 +448,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         if 0 <= i < len(self.runs):
             r = self.runs[i]
             self.r_flow.setValue(r.flow)
+            self.r_temp.setValue(r.temperature if r.temperature is not None else self.s_temp.value())
+            self.r_org.setCurrentText(r.organic or self.s_org.currentText())
             self.grad.setRowCount(0)
             for tt, ph in r.program.as_table():
                 self._grad_row((tt, ph * 100))
@@ -396,7 +482,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             if len(pts) < 2: return
             r = self.runs[self.cur]
             r.program = A.Program(pts); r.flow = self.r_flow.value()
-            self.fit = self.opt = None
+            r.temperature = self.r_temp.value(); r.organic = self.r_org.currentText()
+            self.fit = self.opt = None; self.others = {}
             self._redraw()
         except (ValueError, AttributeError):
             pass
@@ -405,8 +492,15 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def _detect(self, run):
         t1 = self.p_t1.value() or None
         rng = (self.p_t0.value(), t1 if t1 else float(run.t[-1]))
+        old = run.peaks
         run.peaks, run.noise = A.detect_peaks(run.t, run.y, self.p_k.value(), self.p_frac.value() / 100, self.p_w.value(),
                                               int(self.p_sm.value()), rng, self.p_bl.isChecked())
+        for p in run.peaks:                                    # names and targets stay with the peak they were given to
+            near = [q for q in old if abs(q['rt'] - p['rt']) <= 0.1]
+            if near:
+                q = min(near, key=lambda q: abs(q['rt'] - p['rt']))
+                p['name'] = q.get('name', ''); p['target'] = q.get('target', False)
+        A.peak_features(run)
 
     def _detect_selected(self, *_):
         if 0 <= self.cur < len(self.runs):
@@ -423,24 +517,35 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             col = self.column(); N = lambda p: 5.54 * (p['rt'] / (p['fwhm_s'] / 60.0)) ** 2 if p['fwhm_s'] > 0 else float('nan')
             for i, p in enumerate(ps):
                 t.insertRow(i)
-                it = QtWidgets.QTableWidgetItem(); it.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-                it.setCheckState(Qt.CheckState.Checked if p.get('use', True) else Qt.CheckState.Unchecked); it.setData(Qt.ItemDataRole.UserRole, id(p))
-                t.setItem(i, 0, it)
+                for c, key, default in ((0, 'use', True), (1, 'target', False)):
+                    it = QtWidgets.QTableWidgetItem(); it.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
+                    it.setCheckState(Qt.CheckState.Checked if p.get(key, default) else Qt.CheckState.Unchecked)
+                    t.setItem(i, c, it)
+                nm = QtWidgets.QTableWidgetItem(p.get('name', '') or '')
+                nm.setFlags(Qt.ItemFlag.ItemIsEnabled | Qt.ItemFlag.ItemIsEditable | Qt.ItemFlag.ItemIsSelectable)
+                has = (['its UV-vis spectrum'] if p.get('spec') is not None else []) +                       ([f"its main ions ({', '.join(f'{m:g}' for m in p['ions'][:3])})"] if p.get('ions') else [])
+                if has:
+                    nm.setToolTip('This peak carries ' + ' and '.join(has) + ': runs are matched by what the peak is.')
+                t.setItem(i, 2, nm)
                 vals = [p['rt'], p['fwhm_s'], p['area_min'], p['height'], rs[i] if i < len(rs) else float('nan'), N(p)]
-                for c, v in enumerate(vals, 1):
-                    x = QtWidgets.QTableWidgetItem('' if v != v else f'{v:.3f}' if c < 5 else f'{v:.2f}' if c == 5 else f'{v:.0f}')
+                for c, v in enumerate(vals, 3):
+                    x = QtWidgets.QTableWidgetItem('' if v != v else f'{v:.3f}' if c < 7 else f'{v:.2f}' if c == 7 else f'{v:.0f}')
                     x.setFlags(Qt.ItemFlag.ItemIsEnabled); x.setTextAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
                     t.setItem(i, c, x)
-                    if c == 5 and v == v and v < 1.5:
+                    if c == 7 and v == v and v < 1.5:
                         x.setForeground(QtGui.QColor(theme.T['err']))
         self._lock = False
 
     def _peak_toggled(self, item):
-        if self._lock or item.column() != 0 or not (0 <= self.cur < len(self.runs)):
+        if self._lock or item.column() > 2 or not (0 <= self.cur < len(self.runs)):
             return
         ps = sorted(self.runs[self.cur].peaks, key=lambda p: p['rt'])
-        ps[item.row()]['use'] = item.checkState() == Qt.CheckState.Checked
-        self.fit = self.opt = None
+        p = ps[item.row()]
+        if item.column() == 2:
+            p['name'] = item.text().strip()
+        else:
+            p['use' if item.column() == 0 else 'target'] = item.checkState() == Qt.CheckState.Checked
+        self.fit = self.opt = None; self.others = {}
         self._redraw()
 
     # --------------------------------------------------------------------------------------------- analysis
@@ -456,9 +561,19 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def _fit(self):
         col, sy = self.column(), self.system()
-        fit = A.fit_lss(self.runs, col, sy, match='area' if self.s_match.currentIndex() == 1 else 'order')
-        eff = A.efficiency_factor(self.runs, fit, col, sy)
+        runs = self.main_runs()
+        fit = A.fit_lss(runs, col, sy, match=self.match_mode())
+        eff = A.efficiency_factor(runs, fit, col, sy)
         self.fit, self.eff = fit, eff
+        self.others = {}                                     # runs in the other modifier: a model of their own
+        org = A.run_organic(self.runs[0], sy)
+        for o in sorted({A.run_organic(r, sy) for r in self.runs} - {org}):
+            rr = [r for r in self.runs if A.run_organic(r, sy) == o]
+            try:
+                f2 = A.fit_lss(rr, col, replace(sy, organic=o), match=self.match_mode())
+                self.others[o] = (rr, f2, A.efficiency_factor(rr, f2, col, replace(sy, organic=o)))
+            except Exception as ex:
+                fit['notes'].append(f'Runs in {o}: no model ({ex}).')
         self._show_model()
         return col, sy, fit, eff
 
@@ -466,7 +581,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         if not self._need_runs(): return
         try:
             col, sy, fit, eff = self._fit()
-            lines = A.advise(self.runs, fit, col, sy, self.goals(), eff)
+            lines = A.advise(self.main_runs(), fit, col, sy, self.goals(), eff)
+            self._ctx = (col, sy, fit, eff)
         except Exception as ex:
             QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
         html = '<h3>Advice from the current run(s)</h3><ul>' + ''.join(f'<li>{_esc(l)}</li>' for l in lines) + '</ul>'
@@ -486,7 +602,16 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
         self.btn_opt.setEnabled(False); self.status.showMessage('Optimising… (a few seconds)')
         self._ctx = (col, sy, fit, eff)
-        self._thread = OptThread((fit, self.runs[0], col, sy, self.goals(), eff))
+        g = self.goals(); base = self.runs[0]; others = dict(self.others)
+
+        def work():
+            out = A.optimise(fit, base, col, sy, g, eff)
+            out['others'] = {}
+            for o, (rr, f2, e2) in others.items():          # the best method in the other modifier, for comparison
+                g2 = replace(g, targets=())
+                out['others'][o] = A.optimise(f2, rr[0], col, replace(sy, organic=o), g2, e2)
+            return out
+        self._thread = OptThread(work)
         self._thread.done.connect(self._opt_done); self._thread.failed.connect(self._opt_failed)
         self._thread.start()
 
@@ -496,20 +621,36 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def _opt_done(self, opt):
         self.btn_opt.setEnabled(True)
+        self._show_candidate(opt, 'Suggested')
+
+    def _show_candidate(self, opt, what='Suggested'):
+        """Show a method (from Optimise, or picked on the resolution map) in the Suggested method tab, with its
+        robustness check."""
         self.opt = opt
         col, sy, fit, eff = self._ctx
         g = self.goals(); pr = opt['pred']; rows = A.method_table(opt['program'], opt['flow'], col, g)
-        base = self.runs[0]
-        cur = A.predict(fit, base.program, base.flow, col, sy, eff, tmax=max(p['rt'] for p in base.used()) * 1.6 + 10)
+        base = self.runs[0]; tgt = g.targets or None
+        cur = A.predict(fit, base.program, base.flow, col, sy, eff, tmax=max(p['rt'] for p in base.used()) * 1.6 + 10, targets=tgt)
         last = float(pr['tR'].max()); tcycle = rows[-1][0]
         ok = pr['rs_min'] >= g.rs_target * 0.98 and last <= g.max_runtime * 1.02
-        gt = opt['program']
-        txt = (f"<b>Suggested: {gt.phi0 * 100:.0f} -> {gt.phif * 100:.0f}% B in {gt.tend:.1f} min at {opt['flow']:.2f} mL/min</b>"
+        gt = opt['program']; T = opt.get('temperature', fit.get('Tref'))
+        pair = 'smallest Rs of a target pair' if tgt else 'smallest neighbour Rs'
+        txt = (f"<b>{what}: {gt.phi0 * 100:.0f} -> {gt.phif * 100:.0f}% B in {gt.tend:.1f} min at {opt['flow']:.2f} mL/min"
+               + (f", {T:.0f} degC" if T is not None else '') + '</b>'
                + (f" (two-slope: {gt.phi[1] * 100:.0f}% B at {gt.t[1]:.1f} min)" if len(gt.t) == 3 else '') + '<br>'
-               f"Predicted: last peak at {last:.1f} min, smallest neighbour Rs {pr['rs_min']:.2f} (target {g.rs_target:g}); "
+               f"Predicted: last peak at {last:.1f} min, {pair} {pr['rs_min']:.2f} (target {g.rs_target:g}"
+               + (f", {len(tgt)} target peak(s)" if tgt else '') + "); "
                f"current method on the same model: last peak {float(cur['tR'].max()):.1f} min, Rs {cur['rs_min']:.2f}.<br>"
                f"Cycle time with wash and {g.reequil_cv:g}-CV re-equilibration: {tcycle:.1f} min. Estimated pressure {opt['pressure']:.0f} bar "
                f"(limit {sy.max_pressure:.0f}); t0 {pr['t0']:.2f} min, dwell {pr['tD']:.2f} min.<br>")
+        for o, oo in (opt.get('others') or {}).items():
+            go = oo['program']
+            better = oo['pred']['rs_min'] > pr['rs_min'] * 1.05
+            txt += (f"With {o} instead (model from its own runs): {go.phi0 * 100:.0f} -> {go.phif * 100:.0f}% B in {go.tend:.1f} min at "
+                    f"{oo['flow']:.2f} mL/min gives smallest Rs {oo['pred']['rs_min']:.2f}, last peak {float(oo['pred']['tR'].max()):.1f} min"
+                    + (' - <b>better selectivity in this modifier</b>' if better else '') + '.<br>')
+        for line in A.ms_checks(sy, opt['flow'], col):
+            txt += f'<span style="color:#B3261E">{_esc(line)}</span><br>'
         if not ok:
             txt += ('<span style="color:#B3261E">The target could not be met within the limits: this is the best compromise the model found. '
                     'Relax the run time / flow limits'
@@ -525,8 +666,9 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             self.method_tbl.insertRow(i)
             for c, v in enumerate(row):
                 it = QtWidgets.QTableWidgetItem(f'{v:g}'); it.setFlags(Qt.ItemFlag.ItemIsEnabled); self.method_tbl.setItem(i, c, it)
-        self._rows = rows
-        self.out.setCurrentIndex(3)
+        self._rows = rows; self._rows_T = T
+        self._show_robustness()
+        self.out.setCurrentIndex(self.METHOD_TAB)
         self.status.showMessage('Done.' if ok else 'Done (target not fully met, see Suggested method).')
         self._redraw()
 
@@ -537,8 +679,10 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         m = A.retention(f['logkw'], f['S'], base.program, t0, tD, 1.6 * f['obs'][0].max() + 5)
         for i in range(len(f['logkw'])):
             t.insertRow(i)
-            vals = [str(i + 1), ', '.join(f'{x:.2f}' for x in f['obs'][:, i]), f'{f["logkw"][i]:.2f}', f'{f["S"][i]:.2f}' + ('' if f['multi'] else ' (est.)'),
-                    f'{m["ke"][i]:.1f}', f'{100 * m["phie"][i]:.0f}', f'{f["residual"][i]:.3f}']
+            nm = f['sets'][0][i].get('name') or ''
+            vals = [f'{i + 1} {nm}'.strip(), ', '.join(f'{x:.2f}' for x in f['obs'][:, i]), f'{f["logkw"][i]:.2f}', f'{f["S"][i]:.2f}' + ('' if f['multi'] else ' (est.)'),
+                    f'{m["ke"][i]:.1f}', f'{100 * m["phie"][i]:.0f}', f'{f["residual"][i]:.3f}',
+                    f'{f["B"][i]:.0f}' + ('' if f.get('multi_T') else ' (typical)')]
             for c, v in enumerate(vals):
                 it = QtWidgets.QTableWidgetItem(v); it.setFlags(Qt.ItemFlag.ItemIsEnabled); t.setItem(i, c, it)
 
@@ -558,7 +702,210 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             self.method_tbl.insertRow(i)
             for c, v in enumerate(row):
                 it = QtWidgets.QTableWidgetItem(f'{v:g}'); it.setFlags(Qt.ItemFlag.ItemIsEnabled); self.method_tbl.setItem(i, c, it)
-        self._rows = rows; self.out.setCurrentIndex(3)
+        self._rows = rows; self._rows_T = None; self.out.setCurrentIndex(self.METHOD_TAB)
+
+    # ---------------------------------------------------------------------------- robustness, map, dwell, export, report
+    def check_robustness(self):
+        if self.opt is None:
+            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Run Optimise first, or pick a method on the resolution map.')
+            return
+        self._show_robustness(); self.out.setCurrentWidget(self.robust)
+
+    def _show_robustness(self):
+        col, sy, fit, eff = self._ctx; g = self.goals(); o = self.opt
+        rows = A.robustness(fit, o['program'], o['flow'], col, sy, eff, g.targets or None, o.get('temperature'))
+        self._robust = rows
+        nom = rows[0]['rs_min']; worst = min(rows, key=lambda r: r['rs_min'])
+        html = ('<h3>Robustness of the suggested method</h3><table cellspacing="0" cellpadding="3">'
+                '<tr><th align="left">change</th><th align="right">smallest Rs</th><th align="right">change</th>'
+                '<th align="right">last peak (min)</th></tr>')
+        for r in rows:
+            bad = r['rs_min'] < 0.9 * nom or (nom >= g.rs_target > r['rs_min'])
+            col_ = ' style="color:#B3261E"' if bad and r['label'] != 'nominal' else ''
+            html += (f"<tr{col_}><td>{_esc(r['label'])}</td><td align='right'>{r['rs_min']:.2f}</td>"
+                     f"<td align='right'>{r['d_rs']:+.2f}</td><td align='right'>{r['last']:.1f}</td></tr>")
+        html += '</table>'
+        if nom < g.rs_target:
+            html += (f'<p style="color:#B3261E">The method itself does not reach the target (smallest Rs {nom:.2f} for '
+                     f'{g.rs_target:g}); the rows show how much each drift changes that. '
+                     + ('Worst: ' + _esc(worst['label']) + f' ({worst["d_rs"]:+.2f}).' if worst['label'] != 'nominal' else '') + '</p>')
+        elif worst['rs_min'] < g.rs_target and worst['label'] != 'nominal':
+            html += (f'<p style="color:#B3261E">The method sits close to an edge: with {_esc(worst["label"])} the smallest Rs falls to '
+                     f'{worst["rs_min"]:.2f}, under the target {g.rs_target:g}. Prefer a point further inside the green area of the '
+                     'resolution map, or a slightly longer gradient.</p>')
+        else:
+            html += '<p>Small drifts keep the target resolution: the method is robust for these factors.</p>'
+        html += ('<p style="color:#6B6F78">Model predictions: %B changes stand for mixing errors, dwell time for another instrument, '
+                 'temperature for the column oven, flow for the pump. The temperature effect uses '
+                 + ('the fitted values.' if fit.get('multi_T') else 'a typical value (no runs at a second temperature).') + '</p>')
+        self._robust_html = html; self.robust.setHtml(_th(html))
+
+    def _tab_map(self):
+        w = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(w); v.setContentsMargins(2, 2, 2, 2)
+        r = QtWidgets.QHBoxLayout()
+        self.m_end = spin(5, 100, 95, 0, 5, '% B at the end'); self.m_flow = spin(0.01, 10, 1.0, 3, 0.05, 'mL/min')
+        self.m_temp = spin(5, 90, 30, 0, 5, 'degC')
+        b = QtWidgets.QPushButton('Compute map'); b.clicked.connect(self.compute_map)
+        for wd in (QtWidgets.QLabel('End'), self.m_end, QtWidgets.QLabel('Flow'), self.m_flow, QtWidgets.QLabel('T'), self.m_temp, b):
+            r.addWidget(wd)
+        r.addStretch(1); v.addLayout(r)
+        self.map_fig = Figure(figsize=(6, 3.2), dpi=100); self.map_canvas = FigureCanvasQTAgg(self.map_fig)
+        self.map_canvas.mpl_connect('button_press_event', self._map_click)
+        v.addWidget(self.map_canvas, 1)
+        self.map_info = QtWidgets.QLabel('Smallest predicted Rs for linear gradients: start %B (y) against gradient time (x). '
+                                         'Click a point to take that method.')
+        self.map_info.setWordWrap(True); v.addWidget(self.map_info)
+        return w
+
+    def compute_map(self):
+        if not self._need_runs(): return
+        try:
+            if self.fit is None:
+                self._fit()
+            self._ctx = (self.column(), self.system(), self.fit, self.eff)
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+        col, sy, fit, eff = self._ctx; g = self.goals(); base = self.runs[0]
+        if self._map is None:                                 # first time: start from run 1's method
+            self.m_end.setValue(round(base.program.phi_top * 100)); self.m_flow.setValue(base.flow)
+            self.m_temp.setValue(fit.get('Tref', sy.temperature))
+        phif = self.m_end.value() / 100; F = self.m_flow.value(); T = self.m_temp.value()
+        tg1 = base.program.tg
+        tgs = np.linspace(2.0, max(2.5 * tg1, g.max_runtime * 1.5, 10.0), 28)
+        phi0s = np.linspace(g.phi_min, max(phif - 0.05, g.phi_min + 0.05), 24)
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            R, L = A.resolution_map(fit, phif, F, col, sy, eff, tgs, phi0s, g.targets or None, T)
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self._map = dict(R=R, L=L, tgs=tgs, phi0s=phi0s, phif=phif, flow=F, T=T)
+        self._draw_map(); self.out.setCurrentIndex(self.out.indexOf(self.map_canvas.parentWidget()))
+
+    def _draw_map(self):
+        import matplotlib
+        m = self._map; f = self.map_fig; f.clear()
+        if m is None:
+            self.map_canvas.draw_idle(); return
+        g = self.goals()
+        with matplotlib.rc_context(theme.mpl_rc()):
+            f.set_facecolor(theme.T['fig_bg'])
+            ax = f.add_subplot(111); f.subplots_adjust(left=0.09, right=0.88, top=0.92, bottom=0.16)
+            ext = [m['tgs'][0], m['tgs'][-1], 100 * m['phi0s'][0], 100 * m['phi0s'][-1]]
+            im = ax.imshow(np.clip(m['R'], 0, 2.5 * g.rs_target), origin='lower', aspect='auto', extent=ext, cmap='RdYlGn',
+                           vmin=0, vmax=2 * g.rs_target)
+            cb = f.colorbar(im, ax=ax, fraction=0.05); cb.set_label('smallest Rs', fontsize=8); cb.ax.tick_params(labelsize=7)
+            X, Y = np.meshgrid(m['tgs'], 100 * m['phi0s'])
+            if np.isfinite(m['R']).any() and np.nanmax(m['R']) >= g.rs_target:
+                ax.contour(X, Y, m['R'], levels=[g.rs_target], colors=theme.T['fig_fg'], linewidths=1.2)
+            slow = np.where(m['L'] > g.max_runtime, 1.0, np.nan)
+            if np.isfinite(slow).any():
+                ax.contourf(X, Y, slow, levels=[0.5, 1.5], colors='none', hatches=['///'])
+            base = self.runs[0]; pb = base.program
+            if abs(pb.phi_top - m['phif']) < 0.03:
+                ax.plot(pb.tg, 100 * pb.phi0, 'o', mfc='none', mec=theme.T['fig_fg'], ms=8, label='run 1')
+            if self.opt is not None and len(self.opt['program'].t) == 2:
+                ax.plot(self.opt['program'].tend, 100 * self.opt['program'].phi0, '*', color=theme.T['accent_fg'], ms=11, label='chosen')
+            ax.set_xlabel('gradient time (min)', fontsize=8); ax.set_ylabel('start %B', fontsize=8); ax.tick_params(labelsize=7)
+            ax.set_title(f"to {100 * m['phif']:.0f}% B at {m['flow']:g} mL/min, {m['T']:g} degC; line: Rs {g.rs_target:g}; "
+                         f"hatched: last peak after {g.max_runtime:g} min", fontsize=8)
+            if ax.get_legend_handles_labels()[0]:
+                ax.legend(fontsize=7, loc='upper right', frameon=False)
+        self.map_canvas.draw_idle()
+
+    def _map_click(self, ev):
+        m = self._map
+        if m is None or ev.inaxes is None or ev.xdata is None:
+            return
+        tg, p0 = float(ev.xdata), float(ev.ydata) / 100
+        if p0 >= m['phif'] - 0.01:
+            return
+        col, sy, fit, eff = self._ctx; g = self.goals()
+        prog = A.Program([(0, p0), (tg, m['phif'])])
+        pr = A.predict(fit, prog, m['flow'], col, sy, eff, tmax=tg * 1.6 + 30, temperature=m['T'], targets=g.targets or None)
+        opt = dict(program=prog, flow=m['flow'], pred=pr, temperature=m['T'],
+                   pressure=A.pressure(col, m['flow'], prog, replace(sy, temperature=m['T'])))
+        self._show_candidate(opt, 'Picked on the map')
+        self._draw_map()
+
+    def dwell_from_runs(self):
+        if not self._need_runs(): return
+        runs = self.main_runs()
+        if len(runs) < 2:
+            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Needs at least two runs with different gradients '
+                                              '(three or more give a firmer value).'); return
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            vd, rms = A.fit_dwell(runs, self.column(), self.system(), self.match_mode())
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        old = self.s_dwell.value(); self.s_dwell.setValue(vd); self.fit = self.opt = None
+        QtWidgets.QMessageBox.information(self, 'Method advisor', f'Dwell volume that fits the runs best: {vd:.2f} mL '
+                                          f'(was {old:.2f} mL; remaining misfit {rms:.3f} min rms). With only two runs, or gradients '
+                                          'that differ little, the value is loose: check it with a step run when you can.')
+
+    def dwell_from_step(self):
+        if not (0 <= self.cur < len(self.runs)):
+            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Add and select the step run first.'); return
+        r = self.runs[self.cur]
+        ts, ok = QtWidgets.QInputDialog.getDouble(self, 'Dwell volume from a step run',
+                                                  f'"{r.name}" is a 0 -> 100% B step with a UV-absorbing B and the column replaced by a\n'
+                                                  'union. Time of the step in the pump programme (min):', 0.0, 0.0, 1000.0, 2)
+        if not ok:
+            return
+        try:
+            vd = A.dwell_from_step(r.t, r.y, ts, r.flow)
+        except ValueError as ex:
+            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+        self.s_dwell.setValue(vd); self.fit = self.opt = None
+        self.status.showMessage(f'Dwell volume from the step run: {vd:.2f} mL (half rise, {r.flow:g} mL/min).', 15000)
+
+    def _labsolutions_text(self):
+        rows = getattr(self, '_rows', None)
+        if not rows:
+            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Nothing to export yet: run Optimise, pick a method on the map, '
+                                              'or Transfer.'); return None
+        return A.labsolutions_program(rows, getattr(self, '_rows_T', None))
+
+    def copy_labsolutions(self):
+        txt = self._labsolutions_text()
+        if txt:
+            QtWidgets.QApplication.clipboard().setText(txt)
+            self.status.showMessage('Time programme copied (Time, Module, Command, Value; tab-separated).', 8000)
+
+    def save_labsolutions(self):
+        txt = self._labsolutions_text()
+        if not txt:
+            return
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save time programme', 'suggested_method_timeprogram.txt', 'Text (*.txt)')
+        if p:
+            with open(p, 'w', encoding='utf-8') as fh:
+                fh.write(txt + '\n')
+            self.status.showMessage(f'Saved {p}')
+
+    def copy_table(self):
+        rows = getattr(self, '_rows', None)
+        if rows:
+            QtWidgets.QApplication.clipboard().setText('time (min)\t%B\tflow (mL/min)\n' + '\n'.join(f'{a:g}\t{b:g}\t{c:g}' for a, b, c in rows))
+            self.status.showMessage('Method table copied.', 6000)
+
+    def save_report(self):
+        if not self.runs:
+            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Add a run first.'); return
+        p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Advice report', 'method_advice.pdf', 'PDF (*.pdf)')
+        if not p:
+            return
+        import advisor_report
+        QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+        try:
+            n = advisor_report.write(self, p)
+        except Exception as ex:
+            QtWidgets.QMessageBox.warning(self, 'Method advisor', f'Could not write the report:\n{type(ex).__name__}: {ex}'); return
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        self.status.showMessage(f'Report written ({n} pages): {p}', 10000)
+        QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(p))
 
     def save_method(self):
         rows = getattr(self, '_rows', None)
@@ -584,6 +931,8 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def _theme_changed(self):
         if self._advice_html: self.advice.setHtml(_th(self._advice_html))
         if self._method_html: self.method_txt.setHtml(_th(self._method_html))
+        if getattr(self, '_robust_html', ''): self.robust.setHtml(_th(self._robust_html))
+        if self._map is not None: self._draw_map()
         if 0 <= self.cur < len(self.runs):
             self._show_peaks()                                 # the low-Rs values are coloured for the theme
         self._redraw()
@@ -628,12 +977,23 @@ class AdvisorWindow(QtWidgets.QMainWindow):
                     y += a / (s * np.sqrt(2 * np.pi)) * np.exp(-0.5 * ((x - mu) / s) ** 2)
                 return x, y / max(amp.sum() / base.flow / 1.0, 1e-12)
             x, y = trace(pc, base.flow); ymax = y.max()
+            mt = (base.t >= 0) & (base.t <= x[-1])              # the measured run, scaled to the model's tallest peak
+            if mt.any() and np.ptp(base.y[mt]) > 0:
+                ym = base.y[mt] - np.percentile(base.y[mt], 5)
+                ax2.plot(base.t[mt], ym / max(ym.max(), 1e-12) * ymax, color=theme.T['fig_fg'], lw=0.6, alpha=0.35,
+                         label='measured run 1 (scaled)')
             ax2.plot(x, y, color='#888888', lw=1.0, label=f'current method (model): Rs min {pc["rs_min"]:.2f}')
+            labels = [p.get('name') or str(k + 1) for k, p in enumerate(fit['sets'][0])]
+            tg_ = set(self.goals().targets)
             if self.opt:
                 po = self.opt['pred']; x2, y2 = trace(po, self.opt['flow'])
                 ymax = max(ymax, y2.max())
                 ax2.fill_between(x2, y2, color=theme.T['accent_fg'], alpha=0.35, lw=0)
                 ax2.plot(x2, y2, color=theme.T['accent_fg'], lw=1.1, label=f'suggested: Rs min {po["rs_min"]:.2f}, last peak {po["tR"].max():.1f} min')
+                for k, (mu, s_) in enumerate(zip(po['tR'], po['sigma'])):     # which compound is which, on the suggestion
+                    h = float(np.interp(mu, x2, y2))
+                    ax2.annotate(labels[k], (mu, h), xytext=(0, 3), textcoords='offset points', ha='center', fontsize=7,
+                                 color=theme.T['accent_fg'], fontweight='bold' if k in tg_ else 'normal')
                 gb = ax2.twinx(); g = self.opt['program']; tD = po['tD']
                 tt = np.linspace(0, x2[-1], 400); gb.plot(tt, 100 * g(tt - tD), '--', color=theme.T['grad'], lw=1.1)
                 gb.set_ylim(0, 105); gb.set_ylabel('%B (suggested)', color=theme.T['grad'])
@@ -658,13 +1018,16 @@ def _esc(s):
 _window = None
 
 
-def launch(parent=None, name=None, t=None, y=None, flow=None, gradient=None):
-    """Open (or raise) the advisor window, optionally with a chromatogram (used by Diakris)."""
+def launch(parent=None, name=None, t=None, y=None, flow=None, gradient=None, runs=None, **extra):
+    """Open (or raise) the advisor window, optionally with a chromatogram (used by Diakris). runs: several, each a dict
+    of add_run_arrays' arguments (name, t, y, flow, gradient, peaks, pda, ms, temperature, organic)."""
     global _window
     if _window is None or not _window.isVisible():
         _window = AdvisorWindow()
     if t is not None:
-        _window.add_run_arrays(name or 'chromatogram', t, y, flow, gradient)
+        _window.add_run_arrays(name or 'chromatogram', t, y, flow, gradient, **extra)
+    for r in runs or ():
+        _window.add_run_arrays(**r)
     _window.show(); _window.raise_(); _window.activateWindow()
     return _window
 

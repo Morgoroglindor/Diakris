@@ -8,12 +8,15 @@ A solute migrates at 1/(1+k) of the mobile-phase speed; in a gradient k falls wi
 (tD = dwell time = dwell volume / flow, t0 = column dead time). Everything here is an approximation meant for
 method development, not a substitute for the confirmation run.
 
+Temperature: log kw also depends on the column temperature, log kw(T) = log kw(Tref) + B (1/T - 1/Tref) (van 't Hoff, T in
+K); B is fitted per compound from runs at two or more temperatures, else a typical value (B_DEFAULT) is used.
+
 Units: time in min, flow in mL/min, lengths in mm, particle size in um, pressure in bar, phi as a fraction.
 """
 import io
 import math
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
@@ -123,6 +126,15 @@ class System:
     mw: float = 300.0              # typical analyte molar mass, g/mol (to estimate S when only one run is available)
     t0_measured: float = 0.0       # min, 0 = calculate from the column (measured at flow_ref)
     flow_ref: float = 0.0          # mL/min at which t0_measured was determined (the first run's flow)
+    detector: str = 'UV'           # 'UV' or 'MS' (ESI): MS adds checks on flow and mobile-phase additives
+    additive: str = '0.1% formic acid'
+
+
+B_DEFAULT = 783.0                  # K: -dH ~ 15 kJ/mol, about 2 % less retention per degC (typical small molecules)
+
+
+def _tk(c):
+    return c + 273.15
 
 
 class Program:
@@ -142,6 +154,34 @@ class Program:
 
     @property
     def tend(self): return float(self.t[-1])
+
+    @property
+    def _span(self):
+        """(start, end, %B at the end) of the analytical gradient: from the end of an initial hold up to the highest %B,
+        leaving out a much steeper ramp to a wash at the end (and the wash, return and re-equilibration after it)."""
+        t, ph = self.t, self.phi
+        i = int(np.argmax(ph))
+        k = max(j for j in range(i + 1) if ph[j] == ph[0])
+        rises = [j for j in range(k, i) if ph[j + 1] > ph[j]]
+        top = i
+        if rises:
+            dur = lambda j: t[j + 1] - t[j]
+            slope = lambda j: (ph[j + 1] - ph[j]) / max(dur(j), 1e-9)
+            main = max(rises, key=dur)
+            top = max(j for j in rises if slope(j) <= 4 * slope(main)) + 1
+        return float(t[k]), float(t[top]), float(ph[top])
+
+    @property
+    def t_start(self): return self._span[0]
+
+    @property
+    def phi_top(self): return self._span[2]
+
+    @property
+    def tg(self):
+        """Gradient time: from the end of the initial hold to the highest %B."""
+        a, b, _ = self._span
+        return b - a
 
     def slope(self, t, h=0.02):
         return (self(t + h) - self(t - h)) / (2 * h)
@@ -247,20 +287,112 @@ class Run:
     program: Program = None
     peaks: list = field(default_factory=list)
     noise: float = 0.0
+    temperature: float = None      # degC of this run (None: the system's)
+    organic: str = None            # 'ACN' / 'MeOH' of this run (None: the system's)
+    pda: tuple = None              # (t, wl, A) when the run has PDA spectra: peaks get their UV-vis spectrum
+    ms: tuple = None               # (t_min, [(mz, intensity), ...]) of the MS scans: peaks get their main ions
 
     def used(self):
         return sorted([p for p in self.peaks if p.get('use', True)], key=lambda p: p['rt'])
 
 
-def matched_sets(runs, mode='order'):
+def run_temp(r, system):
+    return r.temperature if r.temperature is not None else system.temperature
+
+
+def run_organic(r, system):
+    return r.organic or system.organic
+
+
+def logkw_at(fit, T):
+    """log kw of the fitted compounds at T degC."""
+    return np.asarray(fit['logkw']) + np.asarray(fit.get('B', B_DEFAULT)) * (1 / _tk(T) - 1 / _tk(fit.get('Tref', T)))
+
+
+# ------------------------------------------------------------------ what a peak is: UV-vis spectrum, main ions, name
+def peak_features(run, n_ions=8):
+    """Give the run's peaks their apex UV-vis spectrum ('spec', on library.GRID, scaled to 1) and the m/z of their
+    strongest ions ('ions'), from the run's PDA and MS data when it has them."""
+    if run.pda is not None and len(run.pda[1]) >= 5:
+        from peak_tools import clean_apex
+        import library
+        t, wl, Am = run.pda
+        for p in run.peaks:
+            try:
+                w2, sp = clean_apex(np.asarray(t), np.asarray(wl), Am, p)
+                p['spec'] = library.to_grid(w2, sp)
+            except (ValueError, IndexError, KeyError):
+                pass
+    if run.ms is not None and len(run.ms[0]):
+        tm, scans = run.ms
+        for p in run.peaks:
+            j = int(np.argmin(np.abs(np.asarray(tm) - p['rt'])))
+            rows = scans[max(0, j - 1):j + 2]
+            mz = np.concatenate([np.asarray(m, float) for m, _i in rows]) if rows else np.zeros(0)
+            it = np.concatenate([np.asarray(i, float) for _m, i in rows]) if rows else np.zeros(0)
+            if len(mz):
+                g = np.round(mz, 1); u, inv = np.unique(g, return_inverse=True); tot = np.bincount(inv, weights=it)
+                p['ions'] = [float(x) for x in u[np.argsort(tot)[::-1][:n_ions]]]
+
+
+def has_identity(runs):
+    return any(p.get('name') or p.get('spec') is not None or p.get('ions') for r in runs for p in r.peaks)
+
+
+def peak_distance(a, b, mz_tol=0.5):
+    """How unlike two peaks are (0 = the same compound) from their names, UV-vis spectra and ions; None when they
+    carry nothing to compare. A spectrum similarity of 950 / 1000 adds 1; no shared main ion adds 2."""
+    na, nb = (a.get('name') or '').strip().lower(), (b.get('name') or '').strip().lower()
+    if na and nb:
+        return 0.0 if na == nb else 5.0
+    d, n = 0.0, 0
+    sa, sb = a.get('spec'), b.get('spec')
+    if sa is not None and sb is not None:
+        from peak_tools import similarity
+        ok = np.isfinite(sa) & np.isfinite(sb) & ((sa > 0.05) | (sb > 0.05))
+        if ok.sum() >= 5:
+            sim = similarity(sa, sb, ok)
+            d += max(0.0, (1000.0 - sim) / 50.0); n += 1
+    ia, ib = a.get('ions') or [], b.get('ions') or []
+    if ia and ib:
+        top = ia[:3]
+        shared = sum(any(abs(x - y) <= mz_tol for y in ib) for x in top) / len(top)
+        d += 2.0 * (1.0 - shared); n += 1
+    return d if n else None
+
+
+def matched_sets(runs, mode='order', notes=None):
     """Ticked peaks of every run, aligned to the compounds of the first run. mode 'order': i-th peak = i-th compound.
     mode 'area': match by peak area x flow (the same injection gives the same amount of compound in every run,
-    so this survives changes of elution order); needs the same number of ticked peaks in every run."""
+    so this survives changes of elution order). mode 'identity': match by name, UV-vis spectrum and main ions (what
+    the peak is), area where a peak carries none of them. mode 'auto': identity when the peaks carry any, else order.
+    Needs the same number of ticked peaks in every run. Doubtful pairs are reported in `notes`."""
     sets = [r.used() for r in runs]
     n = len(sets[0])
     if any(len(x) != n for x in sets):
         raise ValueError('The runs have different numbers of ticked peaks: ' + ', '.join(
             f'{r.name}: {len(x)}' for r, x in zip(runs, sets)) + '. Tick the same compounds in every run.')
+    if mode == 'auto':
+        mode = 'identity' if len(runs) > 1 and has_identity(runs) else 'order'
+    if mode == 'identity' and len(runs) > 1:
+        from scipy.optimize import linear_sum_assignment
+        new = [sets[0]]
+        for r, x in zip(runs[1:], sets[1:]):
+            C = np.zeros((n, n))
+            for i, a in enumerate(sets[0]):
+                for j, b in enumerate(x):
+                    d = peak_distance(a, b)
+                    if d is None:                              # nothing to compare: amount (area x flow)
+                        d = abs(math.log(max(a['area_min'], 1e-12) * runs[0].flow / (max(b['area_min'], 1e-12) * r.flow)))
+                    C[i, j] = d + 0.01 * abs(i - j)          # ties: keep the elution order
+            ii, jj = linear_sum_assignment(C)
+            new.append([x[jj[k]] for k in np.argsort(ii)])
+            if notes is not None:
+                for k in range(n):
+                    if C[k, jj[list(ii).index(k)]] > 1.5:
+                        notes.append(f'Compound {k + 1} (run 1, {sets[0][k]["rt"]:.2f} min) was paired with the peak at '
+                                     f'{x[jj[list(ii).index(k)]]["rt"]:.2f} min in "{r.name}", but their spectra / ions differ: check it.')
+        return new
     if mode == 'area' and len(runs) > 1:
         from scipy.optimize import linear_sum_assignment
         a0 = np.log([max(p['area_min'], 1e-12) * runs[0].flow for p in sets[0]])
@@ -274,11 +406,12 @@ def matched_sets(runs, mode='order'):
 
 
 def fit_lss(runs, col, system, s_fixed=None, match='order'):
-    """Fit logkw and S for each matched peak (matched by elution order). With one run S is estimated
-    from the molar mass; with two or more runs of different gradient time S is fitted.
-    Returns dict(logkw, S, residual, notes, mode)."""
+    """Fit logkw and S for each matched peak. With one run S is estimated from the molar mass; with two or more runs
+    of different gradient time S is fitted; with runs at two or more temperatures (three runs or more) the
+    temperature coefficient B is fitted too. log kw refers to the temperature of run 1 (Tref).
+    Returns dict(logkw, S, B, Tref, residual, notes, multi, multi_T, obs, sets)."""
     notes = []
-    sets = matched_sets(runs, match)
+    sets = matched_sets(runs, match, notes)
     n = len(sets[0])
     if n == 0:
         raise ValueError('No peaks ticked.')
@@ -286,12 +419,20 @@ def fit_lss(runs, col, system, s_fixed=None, match='order'):
     for r in runs:
         t0 = dead_time(col, r.flow, system); tD = system.dwell_volume / r.flow
         ctx.append((r.program, t0, tD))
+    temps = [run_temp(r, system) for r in runs]; Tref = temps[0]
+    dT = [1 / _tk(T) - 1 / _tk(Tref) for T in temps]
     obs = np.array([[p['rt'] for p in s] for s in sets])       # runs x compounds
     S0 = s_fixed if s_fixed is not None else s_estimate(system.mw)
-    logkw = np.zeros(n); S = np.full(n, S0); res = np.zeros(n)
+    logkw = np.zeros(n); S = np.full(n, S0); B = np.full(n, B_DEFAULT); res = np.zeros(n)
     multi = len(runs) >= 2
+    n_temps = len({round(T, 1) for T in temps})
+    multi_T = n_temps >= 2 and len(runs) >= 3
+    if n_temps >= 2 and not multi_T:
+        notes.append('Runs at two temperatures but only two runs: the temperature effect needs at least three (e.g. two '
+                     'gradient times at one temperature and one run at another); a typical value was used.')
     if multi:
-        tg = [r.program.tend - r.program.t[0] for r in runs]
+        same_T = [r.program.tg for r, T in zip(runs, temps) if round(T, 1) == round(Tref, 1)]
+        tg = same_T if len(same_T) >= 2 else [r.program.tg for r in runs]
         if max(tg) / max(min(tg), 1e-9) < 1.3:
             notes.append('The gradient times of the runs are very similar (ratio < 1.3): S cannot be separated from '
                          'logkw reliably. Use runs with at least a 2x different gradient time.')
@@ -302,11 +443,18 @@ def fit_lss(runs, col, system, s_fixed=None, match='order'):
             logkw[i] = lk0
             res[i] = abs(retention([lk0], [S0], *ctx[0], tm[0])['tR'][0] - obs[0, i])
             continue
+        free = [True, True, multi_T]
 
-        def resid(p):
-            return np.array([retention([p[0]], [p[1]], *ctx[r], tm[r])['tR'][0] - obs[r, i] for r in range(len(runs))])
-        sol = least_squares(resid, [lk0, S0], bounds=([-3, 0.3], [12, 30]), xtol=1e-8, ftol=1e-8)
-        logkw[i], S[i] = sol.x
+        def full(q):
+            q = list(q); return [q.pop(0), q.pop(0), q.pop(0) if multi_T else B_DEFAULT]
+
+        def resid(q):
+            lk, s_, b_ = full(q)
+            return np.array([retention([lk + b_ * dT[r]], [s_], *ctx[r], tm[r])['tR'][0] - obs[r, i] for r in range(len(runs))])
+        x0 = [lk0, S0] + ([B_DEFAULT] if multi_T else [])
+        lo = [-3, 0.3] + ([-3000] if multi_T else []); hi = [12, 30] + ([6000] if multi_T else [])
+        sol = least_squares(resid, x0, bounds=(lo, hi), xtol=1e-8, ftol=1e-8)
+        logkw[i], S[i], B[i] = full(sol.x)
         res[i] = float(np.max(np.abs(sol.fun)))
     if multi:
         bad = [i + 1 for i in range(n) if not 1.0 <= S[i] <= 15.0]
@@ -318,7 +466,8 @@ def fit_lss(runs, col, system, s_fixed=None, match='order'):
     else:
         notes.append(f'Only one run: S fixed at {S0:.1f} (from a molar mass of {system.mw:g} g/mol) for every compound. '
                      'Predictions are indicative; a second run with a different gradient time makes them much better.')
-    return dict(logkw=logkw, S=S, residual=res, notes=notes, multi=multi, obs=obs, sets=sets)
+    return dict(logkw=logkw, S=S, B=B, Tref=Tref, residual=res, notes=notes, multi=multi, multi_T=multi_T, obs=obs,
+                sets=sets, temps=temps)
 
 
 # ================================================================================================ peak widths / Rs
@@ -328,7 +477,7 @@ def efficiency_factor(runs, fit, col, system):
     ratios = []
     for r, ps in zip(runs, fit['sets']):
         t0 = dead_time(col, r.flow, system); tD = system.dwell_volume / r.flow
-        m = retention(fit['logkw'], fit['S'], r.program, t0, tD, 1.6 * max(p['rt'] for p in ps) + 5)
+        m = retention(logkw_at(fit, run_temp(r, system)), fit['S'], r.program, t0, tD, 1.6 * max(p['rt'] for p in ps) + 5)
         sig_obs = np.array([p['fwhm_s'] / 60.0 / 2.355 for p in ps])
         sig_mod = sigma_model(m, fit['S'], r.program, t0, 1.0, tD)
         ok = np.isfinite(sig_obs) & (sig_obs > 0) & (sig_mod > 0)
@@ -347,19 +496,24 @@ def sigma_model(m, S, prog, t0, n_plates, tD):
     return G * t0 * (1 + ke) / math.sqrt(n_plates)
 
 
-def predict(fit, prog, flow, col, system, eff, tmax=None):
-    """Predicted retention times, widths and neighbour resolutions for a programme and flow."""
+def predict(fit, prog, flow, col, system, eff, tmax=None, temperature=None, targets=None):
+    """Predicted retention times, widths and neighbour resolutions for a programme, flow and temperature (default:
+    run 1's). targets: compound indices that matter - rs_min is then the smallest Rs of a pair holding one of them."""
+    T = fit.get('Tref', system.temperature) if temperature is None else temperature
     t0 = dead_time(col, flow, system)
     tD = system.dwell_volume / flow
     tm = tmax if tmax is not None else prog.tend + tD + t0 + 15.0
-    m = retention(fit['logkw'], fit['S'], prog, t0, tD, tm)
-    N = max(eff * plates_theory(col, flow, system), 50.0)
+    m = retention(logkw_at(fit, T), fit['S'], prog, t0, tD, tm)
+    N = max(eff * plates_theory(col, flow, replace(system, temperature=T)), 50.0)
     sig = sigma_model(m, fit['S'], prog, t0, N, tD)
     order = np.argsort(m['tR'])
     tr, sg = m['tR'][order], sig[order]
     rs = 0.5 * np.diff(tr) / (sg[:-1] + sg[1:]) if len(tr) > 1 else np.zeros(0)
+    keep = (np.array([order[k] in targets or order[k + 1] in targets for k in range(len(rs))], bool)
+            if targets else np.ones(len(rs), bool))
+    rs_t = rs[keep] if keep.any() else rs
     return dict(tR=m['tR'], sigma=sig, ke=m['ke'], phie=m['phie'], eluted=m['eluted'], rs=rs, order=order,
-                rs_min=float(rs.min()) if len(rs) else float('inf'), t0=t0, tD=tD, N=N)
+                rs_min=float(rs_t.min()) if len(rs_t) else float('inf'), t0=t0, tD=tD, N=N, temperature=T)
 
 
 # ==================================================================================================== optimisation
@@ -374,6 +528,10 @@ class Goals:
     segmented: bool = False
     reequil_cv: float = 8.0        # column volumes (V0-based) for re-equilibration
     fix_flow: bool = False         # keep the current flow (only change the gradient)
+    targets: tuple = ()            # compound indices that must be resolved (empty: all of them)
+    temp_vary: bool = False        # let the temperature change too (needs B fitted: runs at 2+ temperatures)
+    temp_min: float = 25.0
+    temp_max: float = 60.0
 
 
 def program_from_params(x, goals):
@@ -396,13 +554,19 @@ def optimise(fit, base_run, col, system, goals, eff, seed=1, maxiter=45):
         lo[3], hi[3] = flow0 * 0.999, flow0 * 1.001
     if goals.segmented:
         lo += [0.15, 0.1]; hi += [0.85, 0.9]
+    vary_T = goals.temp_vary and fit.get('multi_T', False)
+    if vary_T:
+        lo.append(goals.temp_min); hi.append(goals.temp_max)
     tlim = goals.max_runtime
+    tgt = tuple(goals.targets) or None
+    T_of = lambda x: float(x[-1]) if vary_T else fit.get('Tref', system.temperature)
 
     def cost(x):
         prog, F = program_from_params(x, goals)
-        pr = predict(fit, prog, F, col, system, eff, tmax=tlim * 1.6 + 10)
+        T = T_of(x)
+        pr = predict(fit, prog, F, col, system, eff, tmax=tlim * 1.6 + 10, temperature=T, targets=tgt)
         last = float(np.max(pr['tR']))
-        P = pressure(col, F, prog, system)
+        P = pressure(col, F, prog, replace(system, temperature=T))
         unel = int(np.sum(~pr['eluted']))
         rs = pr['rs_min'] if np.isfinite(pr['rs_min']) else goals.rs_target
         c = last / tlim + 25.0 * max(0.0, goals.rs_target - rs) + 50.0 * max(0.0, P / system.max_pressure - 1.0) \
@@ -411,8 +575,10 @@ def optimise(fit, base_run, col, system, goals, eff, seed=1, maxiter=45):
     sol = differential_evolution(cost, list(zip(lo, hi)), seed=seed, maxiter=maxiter, popsize=14, tol=1e-4,
                                  polish=False, updating='immediate')
     prog, F = program_from_params(sol.x, goals)
-    pr = predict(fit, prog, F, col, system, eff, tmax=tlim * 1.6 + 10)
-    return dict(program=prog, flow=F, pred=pr, x=sol.x, pressure=pressure(col, F, prog, system), cost=float(sol.fun))
+    T = T_of(sol.x)
+    pr = predict(fit, prog, F, col, system, eff, tmax=tlim * 1.6 + 10, temperature=T, targets=tgt)
+    return dict(program=prog, flow=F, pred=pr, x=sol.x, pressure=pressure(col, F, prog, replace(system, temperature=T)),
+                cost=float(sol.fun), temperature=T)
 
 
 def method_table(prog, flow, col, goals, wash_min=2.0):
@@ -433,7 +599,7 @@ def advise(runs, fit, col, system, goals, eff):
     base = runs[0]; ps = base.used(); out = []
     flow = base.flow; prog = base.program
     t0 = dead_time(col, flow, system); tD = system.dwell_volume / flow
-    tg = prog.tend - prog.t[0]
+    tg = prog.tg; ts = prog.t_start; ptop = prog.phi_top
     pr = predict(fit, prog, flow, col, system, eff, tmax=max(p['rt'] for p in ps) * 1.6 + 5)
     ke = pr['ke']; phie = pr['phie']
     kmed = float(np.median(ke))
@@ -444,11 +610,11 @@ def advise(runs, fit, col, system, goals, eff):
                f"Compounds elute between {100 * phie.min():.0f}% and {100 * phie.max():.0f}% B.")
     # window
     lo_b = max(goals.phi_min, phie.min() - 0.06); hi_b = min(goals.phi_max, phie.max() + 0.06)
-    if (prog.phi0 < lo_b - 0.08) or (prog.phif > hi_b + 0.12):
-        out.append(f"Gradient window: the programme runs {100 * prog.phi0:.0f} -> {100 * prog.phif:.0f}% B but everything elutes between "
+    if (prog.phi0 < lo_b - 0.08) or (ptop > hi_b + 0.12):
+        out.append(f"Gradient window: the programme runs {100 * prog.phi0:.0f} -> {100 * ptop:.0f}% B but everything elutes between "
                    f"{100 * phie.min():.0f} and {100 * phie.max():.0f}% B. Try {100 * lo_b:.0f} -> {100 * hi_b:.0f}% B: the same gradient time "
                    f"then gives a shallower slope over the useful range (better resolution) or the same slope in less time "
-                   f"(about {tg * (hi_b - lo_b) / max(prog.phif - prog.phi0, 1e-9):.1f} min instead of {tg:.1f} min).")
+                   f"(about {tg * (hi_b - lo_b) / max(ptop - prog.phi0, 1e-9):.1f} min instead of {tg:.1f} min).")
     first = ps[0]['rt']
     if first - t0 - tD < 0.5 * t0 or ke.min() < 1.0:
         out.append(f"The first peak elutes early (k* = {ke.min():.1f}): it has little retention at the start. Lower the initial %B by 5-10 points "
@@ -468,9 +634,7 @@ def advise(runs, fit, col, system, goals, eff):
         if rs[j] < goals.rs_target:
             best = None
             for f in (1.25, 1.5, 2, 3, 4):
-                p2 = Program([(prog.t[0], prog.phi0), (prog.t[0] + tg * f, prog.phif)]) if len(prog.t) == 2 else None
-                if p2 is None:
-                    break
+                p2 = Program([(ts, prog.phi0), (ts + tg * f, ptop)])
                 q = predict(fit, p2, flow, col, system, eff, tmax=tg * f * 1.6 + 30)
                 if q['rs_min'] >= goals.rs_target:
                     best = (f, q); break
@@ -481,8 +645,8 @@ def advise(runs, fit, col, system, goals, eff):
                 out.append("With a single run the model gives every compound the same S, so it cannot say whether this pair can be pulled apart by a "
                            "different gradient time. Run the sample at a second gradient time (2-3x different) and add it in tab 1: the model then fits "
                            "S per compound and can tell.")
-            elif len(prog.t) == 2:
-                q = predict(fit, Program([(prog.t[0], prog.phi0), (prog.t[0] + tg * 4, prog.phif)]), flow, col, system, eff, tmax=tg * 6 + 30)
+            else:
+                q = predict(fit, Program([(ts, prog.phi0), (ts + tg * 4, ptop)]), flow, col, system, eff, tmax=tg * 6 + 30)
                 out.append(f"Even a 4x longer gradient is predicted to give Rs = {q['rs_min']:.2f} only: the pair is limited by selectivity, "
                            "not by gradient steepness. Change the organic modifier (ACN <-> MeOH), temperature (+/- 10 degC), pH or the column chemistry.")
     # efficiency
@@ -503,6 +667,15 @@ def advise(runs, fit, col, system, goals, eff):
                    "expect a shifted/steeper start and poor transfer between instruments. A short initial hold or a smaller mixer helps.")
     teq = goals.reequil_cv * col.v0 / flow
     out.append(f"Re-equilibrate with about {goals.reequil_cv:g} column volumes = {teq:.1f} min at {flow:g} mL/min; cycle time = gradient + wash + equilibration.")
+    if fit.get('multi_T'):
+        Bm = np.asarray(fit['B']); Tr = fit['Tref']
+        per_deg = 100 * (1 - 10 ** (-float(np.median(Bm)) * (1 / _tk(Tr) - 1 / _tk(Tr + 1))))
+        out.append(f"Temperature (fitted from runs at {', '.join(f'{T:g}' for T in sorted(set(fit['temps'])))} degC): retention falls by "
+                   f"{per_deg:.1f}% per degC on median; "
+                   f"B differs between compounds by up to {float(Bm.max() - Bm.min()):.0f} K, so temperature "
+                   + ("changes the selectivity: let the optimiser vary it (tab 3)." if Bm.max() - Bm.min() > 150 else
+                      "changes retention more than selectivity here."))
+    out += ms_checks(system, flow, col)
     return out
 
 
@@ -512,3 +685,124 @@ def transfer(col_old, flow_old, prog_old, system, col_new, flow_new=None):
     scale = (col_new.v0 / col_old.v0) * (flow_old / f_new)                                  # time scale of the gradient
     pts = [(t * scale, p) for t, p in prog_old.as_table()]
     return Program(pts), f_new
+
+
+# ===================================================================================== maps, robustness, dwell, export
+def resolution_map(fit, phif, flow, col, system, eff, tgs, phi0s, targets=None, temperature=None):
+    """Predicted smallest Rs (and last retention time) over a grid of gradient times (columns) and start %B (rows),
+    for linear gradients from phi0 to phif at this flow and temperature. Returns (Rs, last), NaN where phi0 >= phif."""
+    R = np.full((len(phi0s), len(tgs)), np.nan); L = np.full_like(R, np.nan)
+    tmax_of = lambda tg: tg * 1.6 + dead_time(col, flow, system) + system.dwell_volume / flow + 20
+    for i, p0 in enumerate(phi0s):
+        for j, tg in enumerate(tgs):
+            if p0 >= phif - 0.01:
+                continue
+            pr = predict(fit, Program([(0, p0), (tg, phif)]), flow, col, system, eff, tmax=tmax_of(tg),
+                         temperature=temperature, targets=targets)
+            R[i, j] = pr['rs_min'] if np.isfinite(pr['rs_min']) else np.nan
+            L[i, j] = float(np.max(pr['tR'])) if pr['eluted'].all() else np.inf
+    return R, L
+
+
+def robustness(fit, prog, flow, col, system, eff, targets=None, temperature=None, dphi=0.02, dtd=0.5, dT=2.0, dflow=0.05):
+    """How the predicted smallest Rs and the last retention time move when the method drifts: %B +/- dphi (mixing),
+    dwell time +/- dtd min (another instrument), temperature +/- dT, flow +/- dflow (fraction).
+    Returns [dict(label, rs_min, last, d_rs)], the nominal method first."""
+    T = fit.get('Tref', system.temperature) if temperature is None else temperature
+    tm = prog.tend * 1.6 + 30
+
+    def one(label, p=prog, F=flow, sy=system, TT=T):
+        pr = predict(fit, p, F, col, sy, eff, tmax=tm, temperature=TT, targets=targets)
+        return dict(label=label, rs_min=pr['rs_min'], last=float(np.max(pr['tR'])))
+    shift = lambda d: Program([(t, min(max(ph + d, 0.0), 1.0)) for t, ph in prog.as_table()])
+    rows = [one('nominal')]
+    rows += [one(f'%B {sgn}{100 * dphi:g} points', p=shift(d)) for sgn, d in (('+', dphi), ('-', -dphi))]
+    rows += [one(f'dwell time {sgn}{dtd:g} min', sy=replace(system, dwell_volume=max(system.dwell_volume + d * flow, 0.0)))
+             for sgn, d in (('+', dtd), ('-', -dtd))]
+    rows += [one(f'temperature {sgn}{dT:g} degC', TT=T + d) for sgn, d in (('+', dT), ('-', -dT))]
+    rows += [one(f'flow {sgn}{100 * dflow:g}%', F=flow * (1 + d)) for sgn, d in (('+', dflow), ('-', -dflow))]
+    for r in rows:
+        r['d_rs'] = r['rs_min'] - rows[0]['rs_min']
+    return rows
+
+
+def dwell_from_step(t, y, t_step, flow, v0=0.0):
+    """Dwell volume (mL) from a 0 -> 100 % B step with a UV-absorbing B (e.g. 0.1 % acetone): the time the trace reaches
+    half of its rise, less the step time, times the flow, less the column dead volume v0 when a column was in place."""
+    t = np.asarray(t, float); y = np.asarray(y, float)
+    from pda_tools import smooth
+    ys = smooth(y, 9)
+    after = t >= t_step
+    if after.sum() < 10:
+        raise ValueError('The step time is after the end of the trace.')
+    lo = float(np.median(ys[after][:max(5, after.sum() // 20)])); hi = float(np.median(ys[-max(5, len(ys) // 10):]))
+    if hi - lo <= 0:
+        raise ValueError('The trace does not rise after the step: is this a step run with a UV-absorbing B?')
+    k = np.where(after & (ys >= lo + 0.5 * (hi - lo)))[0]
+    if not len(k):
+        raise ValueError('The trace never reaches half of its rise.')
+    i = int(k[0]); t50 = t[i - 1] + (lo + 0.5 * (hi - lo) - ys[i - 1]) / max(ys[i] - ys[i - 1], 1e-12) * (t[i] - t[i - 1])
+    return max((t50 - t_step) * flow - v0, 0.0)
+
+
+def fit_dwell(runs, col, system, match='auto', vmax=5.0):
+    """The dwell volume that makes the retention model fit all runs best (needs runs with different gradients, best
+    three or more). Returns (dwell volume, rms misfit in min)."""
+    def misfit(vd):
+        try:
+            f = fit_lss(runs, col, replace(system, dwell_volume=float(vd)), match=match)
+            return float(np.sqrt(np.mean(np.asarray(f['residual']) ** 2)))
+        except Exception:
+            return 1e3
+    grid = np.arange(0.0, vmax + 1e-9, 0.25)
+    vals = [misfit(v) for v in grid]
+    k = int(np.argmin(vals))
+    fine = np.linspace(max(grid[k] - 0.25, 0.0), min(grid[k] + 0.25, vmax), 11)
+    vals2 = [misfit(v) for v in fine]
+    j = int(np.argmin(vals2))
+    return float(fine[j]), float(vals2[j])
+
+
+def labsolutions_program(rows, temperature=None):
+    """The method rows (time, %B, flow) as a LabSolutions-style pump time programme (tab-separated: Time, Module,
+    Command, Value), ending with the controller's Stop."""
+    out = ['Time\tModule\tCommand\tValue']
+    if temperature is not None:
+        out.append(f'0.01\tOven\tOven Temp.\t{temperature:.0f}')
+    flow = None
+    for t, b, f in rows:
+        tt = max(float(t), 0.01)
+        if f != flow:
+            out.append(f'{tt:.2f}\tPumps\tTotal Flow\t{f:g}'); flow = f
+        out.append(f'{tt:.2f}\tPumps\tPump B Conc.\t{b:g}')
+    out.append(f'{max(float(rows[-1][0]), 0.01) + 0.01:.2f}\tController\tStop')
+    return '\n'.join(out)
+
+
+NONVOLATILE = ('phosphate', 'sulfate', 'sulphate', 'borate', 'citrate', 'tris', 'hepes', 'mops', 'sds', 'perchlorate',
+               'edta', 'nacl', 'kcl', 'sodium', 'potassium', 'ion pair', 'heptanesulfon', 'octanesulfon')
+
+
+def ms_checks(system, flow, col):
+    """Plain-language checks for LC-MS (ESI): mobile-phase additives and the flow into the source."""
+    if system.detector != 'MS':
+        return []
+    out = []
+    add = (system.additive or '').lower()
+    if any(w in add for w in NONVOLATILE):
+        out.append(f'LC-MS: "{system.additive}" is not volatile: it deposits in the ion source and suppresses ionisation. '
+                   'Use formic or acetic acid, ammonium formate or ammonium acetate (5-10 mM) instead.')
+    if 'tfa' in add or 'trifluoro' in add:
+        out.append('LC-MS: TFA suppresses ESI signals strongly (ion pairing). 0.1% formic acid, or difluoroacetic acid '
+                   'when peak shape needs it, keeps most of the signal.')
+    if 'triethylamine' in add or re.search(r'\btea\b', add):
+        out.append('LC-MS: triethylamine stays in the source and suppresses positive-mode ions for a long time after use.')
+    m = re.search(r'(\d+(?:[.,]\d+)?)\s*mm\b', add)
+    if m and float(m.group(1).replace(',', '.')) > 20:
+        out.append(f'LC-MS: {m.group(1)} mM of buffer is a lot for ESI; 5-10 mM is usually enough and keeps the source cleaner.')
+    if flow > 0.6:
+        f21 = flow * (2.1 / col.id) ** 2
+        out.append(f'LC-MS: {flow:g} mL/min is more than an ESI source desolvates well (about 0.2-0.5 mL/min is best). Split the '
+                   f'flow after the column (e.g. 1:{max(2, round(flow / 0.4))}), or transfer the method to a 2.1 mm column '
+                   f'(about {f21:.2f} mL/min, tab Transfer) for more signal.')
+    return out

@@ -31,6 +31,21 @@ Method advisor (method_advisor.py, advisor_core.py)
     Advise   (rules of thumb on the run) or Optimise (retention model + search).
   Two or more runs with different gradient times (2-3x) let the model fit S per compound;
   with one run S is estimated from the molar mass. Predictions are approximate: confirm by experiment.
+  Since Diakris 1.5:
+  - Peaks are matched between runs by what they are (advisor_core.peak_distance): name, apex UV-vis spectrum (PDA) and
+    main ions (MS), area x flow where a peak carries none ("automatic" = this when the runs have spectra / ions / names).
+  - Per run: temperature and organic modifier. Runs at 2+ temperatures (3+ runs) fit B per compound
+    (log kw(T) = log kw(Tref) + B (1/T - 1/Tref)); else B = 783 K (about 2 %/degC). Goals: let the temperature vary.
+    Runs in the other modifier get a model of their own; Optimise reports the best method in each.
+  - Peak table: "target" (the Rs goal only for pairs holding a target) and "name".
+  - Resolution map (smallest Rs over gradient time x start %B, line at the target, hatched where too slow; click =
+    take that method), predicted chromatogram with names, Robustness (%B +/-2, dwell +/-0.5 min, T +/-2, flow +/-5%).
+  - Dwell volume: fitted from the runs (advisor_core.fit_dwell) or from a 0 -> 100 % B step run (half rise).
+  - Detector MS (ESI) + additive: checks for non-volatile buffers, TFA, TEA, > 20 mM and flow > 0.6 mL/min.
+  - File: copy / save the method as a LabSolutions time programme (Time, Module, Command, Value), advice report (PDF,
+    advisor_report.py).
+  - From Diakris: Tools > Send chromatogram (with its integrated, named peaks, PDA and MS data) or Send this run and the
+    compared runs (Ctrl+Shift+M).
 
 %B gradient overlay (viewer, tab "Gradient (%B)")
   The pump's %B programme is read from the method stored in the .lcd file (lcd_reader.LCDFile.method_gradient)
