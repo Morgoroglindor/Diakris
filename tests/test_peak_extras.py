@@ -157,7 +157,7 @@ def test_session_round_trip_and_report(run, tmp_path):
     p = str(tmp_path / 's.lcvs'); v.save_session(p)
     with open(p, encoding='utf-8') as fh:
         s = json.load(fh)
-    assert s['format'] == 'lcviewer-session' and s['names'][0]['name'] == 'NeoBn' and s['fits'][0]['n'] == 2
+    assert s['format'] == 'diakris-session' and s['names'][0]['name'] == 'NeoBn' and s['fits'][0]['n'] == 2
     ds = core.Dataset.load(s['data'])
     v2, first = core.open_session(ds, s)
     try:

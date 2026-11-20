@@ -115,13 +115,13 @@ def test_gradient_helpers(core):
 
 def test_main_window_reads_on_worker_thread(qapp, pda_csv, monkeypatch):
     import threading
-    import lc_viewer
+    import diakris
     import viewer_core
     threads = []
     real = viewer_core.Dataset.load.__func__
     monkeypatch.setattr(viewer_core.Dataset, 'load',
                         classmethod(lambda cls, p: (threads.append(threading.current_thread()), real(cls, p))[1]))
-    win = lc_viewer.MainWindow(os.path.abspath(pda_csv))
+    win = diakris.MainWindow(os.path.abspath(pda_csv))
     try:
         assert threads and threads[0] is not threading.main_thread(), 'the file was read on the GUI thread'
         assert win.windowTitle().startswith('run1.csv')

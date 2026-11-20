@@ -1,13 +1,13 @@
-LC viewer - desktop version of LC_reader_version_2.ipynb
+Diakris - desktop version of LC_reader_version_2.ipynb
 
-Run from source:   pip install -r requirements.txt  ;  python lc_viewer.py [file.lcd]
-Windows installer: double-click BUILD_INSTALLER.bat (see README_INSTALL.txt); it creates installer_output\LCViewer_Setup.exe
+Run from source:   pip install -r requirements.txt  ;  python diakris.py [file.lcd]
+Windows installer: double-click BUILD_INSTALLER.bat (see README_INSTALL.txt); it creates installer_output\Diakris_Setup.exe
 Tests:             pip install -r requirements-dev.txt  ;  python -m pytest
                    (tests\test_real_files.py also runs on real data files when LCV_SAMPLES names a folder holding them,
                    e.g. NeoBn_2.lcd; without it those tests are skipped)
 
 Files
-  lc_viewer.py     window + entry point (reads files on a worker thread)
+  diakris.py     window + entry point (reads files on a worker thread)
   viewer_core.py   the viewer (analysis, plots, export); started from the notebook, now edited directly.
                    Each viewer holds its open file in a Dataset (viewer.ds: source, t, wl, A, grad)
   qtwidgets.py     PyQt6 stand-ins for the ipywidgets classes the viewer uses
@@ -18,14 +18,14 @@ Files
   applog.py        log file + crash dialog;  version.py  the version number (About box and installer)
   requirements.txt pinned versions of what the programs need; requirements-dev.txt adds PyInstaller + pytest
 
-Log file: %APPDATA%\LCViewer\lcviewer.log (errors with their tracebacks; an unexpected error also shows a dialog).
+Log file: %APPDATA%\Diakris\lcviewer.log (errors with their tracebacks; an unexpected error also shows a dialog).
 Version: change __version__ in version.py; BUILD_INSTALLER.bat writes it into the installer.
 The viewer starts on a blank start page (Open data file, Open .D / .raw folder, recent files); a file given on the command
 line opens directly. Open files with Ctrl+O, the toolbar, or by dragging a file onto the window.
 pda_style.json (Display tab > Save style) is read from the folder of the program.
 
 Method advisor (method_advisor.py, advisor_core.py)
-  python method_advisor.py [chromatogram.csv | file.lcd]   (installed: Start menu > Method advisor = LCViewer.exe --advisor)
+  python method_advisor.py [chromatogram.csv | file.lcd]   (installed: Start menu > Method advisor = Diakris.exe --advisor)
   Also reachable from the viewer: Tools > Send chromatogram to method advisor.
   Enter flow + gradient of each run, the column and system data, and the targets; press
     Advise   (rules of thumb on the run) or Optimise (retention model + search).
@@ -58,8 +58,8 @@ Look: theme.py builds one application stylesheet from the theme colours (buttons
   tab Gradient (%B) > "Also on the MS chromatograms" turns it off.
 Window: size / position are remembered per program; File > Open recent (last 8 files); Navigate menu: Ctrl+Left / Ctrl+Right
   move the time cursor, Ctrl+PgUp / Ctrl+PgDn open the previous / next file of the folder. These settings live in the registry
-  (HKCU\Software\LCViewer); LCV_SETTINGS_FILE=file.ini moves them to a file (the tests do this).
-The saved style (pda_style.json) lives in %APPDATA%\LCViewer, so installing under Program Files works.
+  (HKCU\Software\Diakris); LCV_SETTINGS_FILE=file.ini moves them to a file (the tests do this).
+The saved style (pda_style.json) lives in %APPDATA%\Diakris, so installing under Program Files works.
 
 PDA + MS together (viewer, LC-MS files)
   On screen the MS chromatograms and mass spectrum sit right under the chromatogram and UV-vis spectrum, with the two time
@@ -148,7 +148,7 @@ Peak table extras, names, library, formula, splitting, sessions, report (viewer)
   flagged under 990 when S/N >= 50, and only for real PDA data, not placeholder wavelength axes).
   Right click a peak on a chromatogram: name / rename / remove the name, add to the compound library. Names replace the label
   text and are always labelled; one name covers every trace within the label tolerance (MS peaks less the MS delay).
-  Library: %APPDATA%\LCViewer\compound_library.json (LCV_LIBRARY overrides), entries hold RT, the UV-vis spectrum on a 1 nm
+  Library: %APPDATA%\Diakris\compound_library.json (LCV_LIBRARY overrides), entries hold RT, the UV-vis spectrum on a 1 nm
   grid (lamp lines bridged, 4 nm smoothing), λmax (bands >= 8 nm wide, >= 10 %), main m/z and 5 strongest ions. Tab "Peak
   names": name peaks from the library (RT tolerance, min. UV similarity, m/z tolerance), optionally whenever a file opens.
   Without PDA spectra the TIC peaks are matched by RT and m/z only.

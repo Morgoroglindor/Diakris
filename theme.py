@@ -1,5 +1,5 @@
 """
-theme.py - light / dark look shared by the LC viewer and the method advisor.
+theme.py - light / dark look shared by the Diakris and the method advisor.
 
     theme.T            current colours (a dict that is updated in place when the theme changes)
     theme.set('dark')  switch; theme.listeners are called by theme.apply() afterwards
@@ -73,7 +73,16 @@ def settings():
     LCV_SETTINGS_FILE=path.ini keeps them in that file instead (the tests use it to stay off the real settings)."""
     from PyQt6.QtCore import QSettings
     ini = os.environ.get('LCV_SETTINGS_FILE')
-    return QSettings(ini, QSettings.Format.IniFormat) if ini else QSettings('LCViewer', 'LCViewer')
+    if ini:
+        return QSettings(ini, QSettings.Format.IniFormat)
+    s = QSettings('Diakris', 'Diakris')
+    if not s.contains('migrated'):                     # first start after the rename: take over Diakris's settings
+        old = QSettings('LCViewer', 'LCViewer')
+        for k in old.allKeys():
+            if not s.contains(k):
+                s.setValue(k, old.value(k))
+        s.setValue('migrated', True)
+    return s
 
 
 def load_pref():
@@ -135,7 +144,7 @@ def _assets(accent):
     theme into a cache folder at 1x and 2x (Qt picks name@2x.png on high-DPI screens). Returns {name: path}."""
     from PyQt6.QtCore import QPointF, Qt
     from PyQt6.QtGui import QColor, QImage, QPainter, QPainterPath, QPen
-    folder = os.path.join(tempfile.gettempdir(), 'lcviewer_style', f"{T['name']}_{accent.lstrip('#')}")
+    folder = os.path.join(tempfile.gettempdir(), 'diakris_style', f"{T['name']}_{accent.lstrip('#')}")
     os.makedirs(folder, exist_ok=True)
 
     def chevron(p, s, up):                                 # a 10 x 10 chevron, pointing down (or up)
@@ -426,7 +435,7 @@ def make_app(argv, name, accent=None):
                 0, lambda: current_pref == 'system' and apply(app, 'system')))
     except AttributeError:                                 # Qt before 6.5: no system scheme to follow
         pass
-    ico = resource('lcviewer.ico')
+    ico = resource('diakris.ico')
     if ico:
         app.setWindowIcon(QtGui.QIcon(ico))
     return app

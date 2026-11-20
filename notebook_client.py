@@ -1,13 +1,13 @@
 """
-notebook_client.py - the lab notebook, from LC viewer, Xpectra and Kekulex: send files and drawings to it, and open
-its files ("Open in LC viewer" / "Open in Xpectra" on a file's page: lcviewer://open?server=…&dataset=…).
+notebook_client.py - the lab notebook, from Diakris (formerly LC viewer), Xpectra and Kekulex: send files and drawings to it, and open
+its files ("Open in Diakris" / "Open in Xpectra" on a file's page: lcviewer://open?server=…&dataset=…).
 
 The canonical copy is LabNotebook_project/tools/desktop/notebook_client.py; each program has an identical copy.
 
 The notebook's address and the personal access key (made on the notebook's "Access keys" page) are asked once and
 kept for this Windows user, shared by the three programs (QSettings LabNotebook/Client).
 
-    send_files(parent, paths, program='LC viewer', hint='lc')     the dialog: sample code (found in the file name)
+    send_files(parent, paths, program='Diakris', hint='lc')     the dialog: sample code (found in the file name)
     send_drawing(parent, doc_dict, molecules, smiles, program='Kekulex')
     open_link(url, parent) -> local path of the downloaded raw file, or None
 """
@@ -129,7 +129,7 @@ class SetupDialog(QtWidgets.QDialog):
         lay.addRow('Notebook address', self.server)
         lay.addRow('Access key', self.key)
         hint = QtWidgets.QLabel('Make a key on the notebook: click your name at the top right → “Make a key”. It is kept for this '
-                                'Windows user and used by LC viewer, Xpectra and Kekulex.')
+                                'Windows user and used by Diakris, Xpectra and Kekulex.')
         hint.setWordWrap(True)
         lay.addRow(hint)
         self.status = QtWidgets.QLabel('')

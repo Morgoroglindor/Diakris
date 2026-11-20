@@ -1,5 +1,5 @@
 """
-qtwidgets.py - a small PyQt6 re-implementation of the part of `ipywidgets` that the LC viewer notebook uses.
+qtwidgets.py - a small PyQt6 re-implementation of the part of `ipywidgets` that the LC viewer notebook (now Diakris) uses.
 
 The viewer logic (viewer_core.py) was written against ipywidgets (`w.FloatSlider`, `w.Dropdown`, `.observe(...)`,
 `.value`, ...). This module offers the same names and behaviour on top of native Qt widgets, so the program can run

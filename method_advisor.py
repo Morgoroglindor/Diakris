@@ -336,7 +336,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         self.add_run_arrays(name, t, y)
 
     def add_run_arrays(self, name, t, y, flow=None, gradient=None):
-        """Add a chromatogram given as arrays (also used by the LC viewer's 'Send to method advisor').
+        """Add a chromatogram given as arrays (also used by Diakris's 'Send to method advisor').
         gradient: optional [(min, %B), ...] (the viewer passes the programme stored in the .lcd method)."""
         t = np.asarray(t, float); y = np.asarray(y, float)
         prev = self.runs[-1] if self.runs else None
@@ -659,7 +659,7 @@ _window = None
 
 
 def launch(parent=None, name=None, t=None, y=None, flow=None, gradient=None):
-    """Open (or raise) the advisor window, optionally with a chromatogram (used by the LC viewer)."""
+    """Open (or raise) the advisor window, optionally with a chromatogram (used by Diakris)."""
     global _window
     if _window is None or not _window.isVisible():
         _window = AdvisorWindow()

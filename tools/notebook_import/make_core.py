@@ -480,7 +480,7 @@ from pda_tools import extract_chromatogram, integrate_window, auto_peaks, noise_
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 
 # per-user folder for the saved style (the program folder may be read-only after installation)
-USER_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'LCViewer')
+USER_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'Diakris')
 SAVE_LIGHT = True                  # saved figures use the light theme even when the dark theme is on screen
 
 lcd = t = wl = A = None            # the open file (set by load_lcd)

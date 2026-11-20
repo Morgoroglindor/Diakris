@@ -30,10 +30,10 @@ from pda_tools import group_precursors, ms2_search, annotate_ions, polarity_pair
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
 
 # per-user folder for the saved style (the program folder may be read-only after installation)
-USER_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'LCViewer')
+USER_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'Diakris')
 SAVE_LIGHT = True                  # saved figures use the light theme even when the dark theme is on screen
 
-log = logging.getLogger('lcviewer')
+log = logging.getLogger('diakris')
 app = None                         # viewer of the open file (each viewer holds its own Dataset in .ds)
 on_open = None                     # optional callback(source) called after another file was opened from the viewer
 WLCOL_PX = 76                      # width of the wavelength column left of the chromatogram (an equal gap left of the MS one)
@@ -3473,7 +3473,7 @@ class PDAApp:
             if isinstance(o, (list, tuple)): return [plain(v) for v in o]
             if isinstance(o, np.generic): return o.item()
             return o
-        s = dict(format='lcviewer-session', version=1, data=os.path.abspath(self.ds.source.path),
+        s = dict(format='diakris-session', version=1, data=os.path.abspath(self.ds.source.path),
                  saved=time.strftime('%Y-%m-%d %H:%M'), settings=self.settings(), manual=[list(m) for m in self.manual],
                  names=self.names, fits=[dict(win=list(f['win']), n=f['n'], shape=f['shape']) for f in self.fits],
                  pins=list(self.pins), view=list(self.view.value), tsel=self.tsel.value)

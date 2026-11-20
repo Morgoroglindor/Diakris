@@ -2,7 +2,7 @@
 library.py - a small compound library: the name, retention time, UV-vis spectrum (λmax) and main m/z of compounds the
 user has identified, kept in one JSON file, and the matching of a new run's peaks against it.
 
-The file is %APPDATA%\\LCViewer\\compound_library.json (LCV_LIBRARY overrides it); it is plain JSON, so it can be copied
+The file is %APPDATA%\\Diakris\\compound_library.json (LCV_LIBRARY overrides it); it is plain JSON, so it can be copied
 to a colleague or edited by hand.
 """
 import datetime
@@ -19,7 +19,7 @@ GRID = np.arange(190.0, 801.0, 1.0)          # the UV-vis spectra are stored on 
 def default_path():
     if os.environ.get('LCV_LIBRARY'):
         return os.environ['LCV_LIBRARY']
-    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'LCViewer', 'compound_library.json')
+    return os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~'), 'Diakris', 'compound_library.json')
 
 
 def load(path=None):
@@ -37,7 +37,7 @@ def save(entries, path=None):
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     tmp = path + '.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump({'format': 'lcviewer-compound-library', 'version': 1, 'compounds': entries}, fh, indent=1)
+        json.dump({'format': 'diakris-compound-library', 'version': 1, 'compounds': entries}, fh, indent=1)
     os.replace(tmp, path)
 
 

@@ -1,13 +1,13 @@
 """
-LC viewer - desktop program to view and integrate chromatography data: Shimadzu LabSolutions .lcd (PDA + LC-MS 2020),
+Diakris - desktop program to view and integrate chromatography data: Shimadzu LabSolutions .lcd (PDA + LC-MS 2020),
 Agilent .D / .dx, Waters .raw, ANDI .cdf, mzML, CSV/TXT, Bruker .d (analysis.baf, Analysis.yep), and Thermo .raw / other
 Bruker .d through a converter (datasources.py).
 
-    python lc_viewer.py [data file or folder]
-    python lc_viewer.py --advisor [chromatogram]      # the method advisor instead
+    python diakris.py [data file or folder]
+    python diakris.py --advisor [chromatogram]      # the method advisor instead
 
 Without an argument it starts on a blank page. Drag a file or folder onto the window to open another one.
-(Built into LCViewer.exe and the installer with BUILD_INSTALLER.bat.)
+(Built into Diakris.exe and the installer with BUILD_INSTALLER.bat.)
 """
 import os
 import sys
@@ -28,9 +28,10 @@ import theme
 import viewer_core as core
 from version import __version__
 
-APP_NAME = 'LC viewer'
+APP_NAME = 'Diakris'
+SESSION_EXT = ('.dks', '.lcvs')                  # .lcvs: sessions saved before the program was renamed
 HELP_HTML = f"""
-<h3>LC viewer {__version__}</h3>
+<h3>Diakris {__version__}</h3>
 <p>Reads Shimadzu LabSolutions <code>.lcd</code> files (PDA and LC-MS 2020) directly, plus Bruker, Agilent, Waters, ANDI, mzML and ASCII data (see Open below).</p>
 <ul>
 <li><b>Open</b>: <i>Ctrl+O</i>, the buttons on the start page, or drag a file or folder onto the window. Supported: Shimadzu .lcd and LabSolutions text exports, Bruker .d folders with analysis.baf or Analysis.yep (with their UV channels), Agilent .D folders (and .dx), Waters .raw folders, ANDI/netCDF .cdf, mzML, CSV/TXT tables; Thermo .raw and timsTOF .d through ProteoWizard msconvert / ThermoRawFileParser when installed (<i>File &gt; Open data folder…</i> for folders).
@@ -54,7 +55,7 @@ HELP_HTML = f"""
 <li><b>MS baseline</b> (tab MS): the TIC / EIC traces can be baseline-corrected (asls, or asls between break points, which follows steps such as the TIC jump at high %B; break points are found automatically or typed).</li>
 <li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to method advisor</i> passes the run with its gradient and flow.</li>
 <li><b>View &gt; Theme</b>: light, dark or follow the system. Saved figures stay light unless you tick <i>Save figures in the dark theme too</i>.</li>
-<li><b>Display</b> tab: fonts, sizes, colours. <i>Save style</i> writes <code>pda_style.json</code> in your user folder (%APPDATA%\\LCViewer).</li>
+<li><b>Display</b> tab: fonts, sizes, colours. <i>Save style</i> writes <code>pda_style.json</code> in your user folder (%APPDATA%\\Diakris).</li>
 </ul>
 <p>Detector values are read as raw/1000 = mAU (see lcd_reader.py).</p>
 <p>Log file (send it along when reporting a problem): <code>{applog.LOG_FILE}</code></p>
@@ -393,7 +394,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def send_to_notebook(self):
         import notebook_client
-        notebook_client.send_files(self, [getattr(self, '_current_path', None)], 'LC viewer', 'lc')
+        notebook_client.send_files(self, [getattr(self, '_current_path', None)], 'Diakris', 'lc')
 
     def _opened(self, source):
         self._current_path = source.path                    # for "Send to the lab notebook"
@@ -426,14 +427,14 @@ class MainWindow(QtWidgets.QMainWindow):
         batch.BatchDialog(self, start).exec()
 
     # ------------------------------------------------------------------------------------------ sessions, report
-    SESSION_FILTER = 'LC viewer session (*.lcvs);;All files (*)'
+    SESSION_FILTER = 'Diakris session (*.dks *.lcvs);;All files (*)'
 
     def save_session(self):
         v = core.app
         if v is None:
             return
         src = v.ds.source.path.rstrip('/' + os.sep)
-        start = os.path.splitext(src)[0] + '.lcvs'
+        start = os.path.splitext(src)[0] + '.dks'
         p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save session', start, self.SESSION_FILTER)
         if not p:
             return
@@ -453,8 +454,8 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             with open(path, encoding='utf-8') as fh:
                 sess = json.load(fh)
-            if sess.get('format') != 'lcviewer-session':
-                raise ValueError('not an LC viewer session file')
+            if sess.get('format') not in ('diakris-session', 'lcviewer-session'):
+                raise ValueError('not an Diakris session file')
         except (OSError, ValueError) as ex:
             QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not read the session\n{path}\n\n{ex}'); return False
         data = sess.get('data', '')
@@ -516,14 +517,14 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QMessageBox.information(self, APP_NAME, 'That folder is not a Bruker / Agilent .d or Waters .raw data folder.')
 
     def dragEnterEvent(self, e):
-        if e.mimeData().hasUrls() and any(datasources.is_data_path(u.toLocalFile()) or u.toLocalFile().lower().endswith('.lcvs')
+        if e.mimeData().hasUrls() and any(datasources.is_data_path(u.toLocalFile()) or u.toLocalFile().lower().endswith(SESSION_EXT)
                                           for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
         for u in e.mimeData().urls():
             p = u.toLocalFile()
-            if p.lower().endswith('.lcvs'):
+            if p.lower().endswith(SESSION_EXT):
                 self.open_session(p)
                 break
             if datasources.is_data_path(p):
@@ -566,11 +567,11 @@ def main(argv=None):
         return method_advisor.main(argv)
     app = make_app(argv)
     path = next((a for a in argv[1:] if datasources.is_data_path(a)), None)     # none: the window opens on its start page
-    import notebook_client                                   # "Open in LC viewer" on the lab notebook: lcviewer://open?…
+    import notebook_client                                   # "Open in Diakris" on the lab notebook: lcviewer://open?…
     link = next((a for a in argv[1:] if notebook_client.is_link(a)), None)
     if link:
         path = notebook_client.open_link(link)
-    sess = next((a for a in argv[1:] if a.lower().endswith('.lcvs') and os.path.isfile(a)), None)
+    sess = next((a for a in argv[1:] if a.lower().endswith(SESSION_EXT) and os.path.isfile(a)), None)
     win = MainWindow(os.path.abspath(path) if path and not sess else None)
     win.show()
     if sess:

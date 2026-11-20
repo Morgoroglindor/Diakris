@@ -175,7 +175,7 @@ def write(v, path):
     sub = f'{name}  ·  {time.strftime("%Y-%m-%d %H:%M")}'
     imgs = v._export_look(lambda: [_png(v, 'chrom')] + ([_png(v, 'msc')] if v.ms_ok else []))
     with mpl.rc_context(RC), PdfPages(path) as pdf:
-        f = _page('LC viewer report', sub)
+        f = _page('Diakris report', sub)
         f.text(0.07, 0.928, os.path.abspath(v.ds.source.path), fontsize=7, color=GREY)
         info = [f"{v.ds.t[0]:.2f}–{v.ds.t[-1]:.2f} min", f'{len(v.rows)} PDA peak(s)' if v._has_pda() else 'no PDA spectra']
         if v.ms_ok:
@@ -190,5 +190,5 @@ def write(v, path):
         _table_pages(pdf, v, sub)
         _peak_pages(pdf, v, sub)
         pages = pdf.get_pagecount()
-        d = pdf.infodict(); d['Title'] = f'LC viewer report: {name}'; d['Creator'] = 'LC viewer'
+        d = pdf.infodict(); d['Title'] = f'Diakris report: {name}'; d['Creator'] = 'Diakris'
     return pages

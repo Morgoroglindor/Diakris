@@ -3,7 +3,7 @@ applog.py - log file and crash handler for both programs.
 
     applog.setup()          # once, at start-up
 
-Messages go to %APPDATA%\\LCViewer\\lcviewer.log (rotated at 1 MB, 3 old files kept). An exception nobody caught is written
+Messages go to %APPDATA%\\Diakris\\diakris.log (rotated at 1 MB, 3 old files kept). An exception nobody caught is written
 there with its traceback and shown in a dialog, instead of vanishing (the installed .exe has no console).
 """
 import logging
@@ -15,9 +15,10 @@ import traceback
 
 from version import __version__
 
-LOG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'LCViewer')
-LOG_FILE = os.path.join(LOG_DIR, 'lcviewer.log')
-log = logging.getLogger('lcviewer')
+LOG_DIR = os.path.join(os.environ.get('APPDATA') or os.path.expanduser('~/.config'), 'Diakris')
+OLD_DIR = os.path.join(os.path.dirname(LOG_DIR), 'LCViewer')     # the folder of the program's former name, LC viewer
+LOG_FILE = os.path.join(LOG_DIR, 'diakris.log')
+log = logging.getLogger('diakris')
 _showing = False
 
 
@@ -28,6 +29,7 @@ def setup(level=logging.INFO):
     log.setLevel(level)
     fmt = logging.Formatter('%(asctime)s %(levelname)-7s %(name)s: %(message)s')
     try:
+        _take_over_old_folder()
         os.makedirs(LOG_DIR, exist_ok=True)
         fh = logging.handlers.RotatingFileHandler(LOG_FILE, maxBytes=1_000_000, backupCount=3, encoding='utf-8')
         fh.setFormatter(fmt); log.addHandler(fh)
@@ -38,7 +40,15 @@ def setup(level=logging.INFO):
     log._lcv_setup = True
     sys.excepthook = _excepthook
     threading.excepthook = lambda a: _excepthook(a.exc_type, a.exc_value, a.exc_traceback)
-    log.info('LC viewer %s, Python %s', __version__, sys.version.split()[0])
+    log.info('Diakris %s, Python %s', __version__, sys.version.split()[0])
+
+
+def _take_over_old_folder():
+    """First start after the rename: copy the saved style, the compound library and the rest of %APPDATA%\\LCViewer
+    (not its logs) to %APPDATA%\\Diakris. The old folder is left as it was."""
+    import shutil
+    if os.path.isdir(OLD_DIR) and not os.path.exists(LOG_DIR):
+        shutil.copytree(OLD_DIR, LOG_DIR, ignore=shutil.ignore_patterns('*.log', '*.log.*'))
 
 
 def _excepthook(etype, value, tb):
@@ -52,7 +62,7 @@ def _excepthook(etype, value, tb):
             return
         _showing = True                                     # one dialog at a time, even if the error repeats
         try:
-            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Critical, 'LC viewer',
+            box = QtWidgets.QMessageBox(QtWidgets.QMessageBox.Icon.Critical, 'Diakris',
                                         f'An unexpected error occurred:\n\n{etype.__name__}: {value}\n\n'
                                         f'The details are in\n{LOG_FILE}')
             box.setDetailedText(''.join(traceback.format_exception(etype, value, tb)))

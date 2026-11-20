@@ -111,13 +111,13 @@ def test_settings_stay_out_of_the_registry():
 
 
 def test_recent_files_newest_first_without_duplicates(qapp, tmp_path):
-    import lc_viewer
+    import diakris
     theme.settings().remove('recent')
     for i in range(10):
-        lc_viewer.add_recent(str(tmp_path / f'f{i}.lcd'))
-    lc_viewer.add_recent(str(tmp_path / 'f5.lcd'))
-    r = lc_viewer.recent_files()
-    assert len(r) == lc_viewer.RECENT_MAX
+        diakris.add_recent(str(tmp_path / f'f{i}.lcd'))
+    diakris.add_recent(str(tmp_path / 'f5.lcd'))
+    r = diakris.recent_files()
+    assert len(r) == diakris.RECENT_MAX
     assert r[0].endswith('f5.lcd') and r[1].endswith('f9.lcd')
     assert len({p.lower() for p in r}) == len(r)
 
@@ -130,3 +130,17 @@ def test_window_geometry_round_trip(qapp):
     assert theme.restore_geometry(b, 'test')
     assert abs(b.width() - 800) <= 4 and abs(b.height() - 600) <= 4      # the platform may add / take a frame pixel
     assert not theme.restore_geometry(QtWidgets.QMainWindow(), 'never-saved')
+
+
+def test_first_start_copies_the_lc_viewer_folder(tmp_path, monkeypatch):
+    """Diakris was LC viewer: %APPDATA%\LCViewer (style, compound library) is copied once, without the old logs."""
+    import applog
+    old, new = tmp_path / 'LCViewer', tmp_path / 'Diakris'
+    old.mkdir(); (old / 'pda_style.json').write_text('{}'); (old / 'compound_library.json').write_text('[]')
+    (old / 'lcviewer.log').write_text('old log')
+    monkeypatch.setattr(applog, 'OLD_DIR', str(old)); monkeypatch.setattr(applog, 'LOG_DIR', str(new))
+    applog._take_over_old_folder()
+    assert sorted(p.name for p in new.iterdir()) == ['compound_library.json', 'pda_style.json']
+    (new / 'pda_style.json').write_text('{"changed": 1}')
+    applog._take_over_old_folder()                                   # only once: later starts leave Diakris alone
+    assert (new / 'pda_style.json').read_text() == '{"changed": 1}'

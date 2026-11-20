@@ -199,10 +199,10 @@ def test_reset_zoom_returns_to_the_whole_run(lcms):
 
 def test_key_f_resets_the_zoom(qapp, pda_csv):
     import os
-    import lc_viewer
+    import diakris
     import viewer_core as core
     from PyQt6 import QtCore, QtGui
-    win = lc_viewer.MainWindow(os.path.abspath(pda_csv))
+    win = diakris.MainWindow(os.path.abspath(pda_csv))
     try:
         assert win.acts['reset'].shortcut() == QtGui.QKeySequence('F')
         core.app.set_view(2.0, 4.0, mark_custom=True)

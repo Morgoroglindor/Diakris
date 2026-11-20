@@ -1,17 +1,17 @@
 @echo off
 rem ==========================================================================================
-rem  Builds LCViewer_Setup.exe, a normal Windows installer for the LC viewer + Method advisor.
+rem  Builds Diakris_Setup.exe, a normal Windows installer for Diakris (with the Method advisor).
 rem  Double-click this file. It checks for Python and Inno Setup and installs them if missing.
 rem  Needs an internet connection the first time; takes about 10-20 minutes.
-rem  Result: installer_output\LCViewer_Setup.exe  (the people who use the programs need neither
-rem  Python nor this folder: they just run LCViewer_Setup.exe)
+rem  Result: installer_output\Diakris_Setup.exe  (the people who use the programs need neither
+rem  Python nor this folder: they just run Diakris_Setup.exe)
 rem ==========================================================================================
 setlocal EnableExtensions
-title Building the LC viewer installer
+title Building the Diakris installer
 cd /d "%~dp0"
 echo.
 echo  ============================================================
-echo   LC viewer + Method advisor : installer builder
+echo   Diakris + Method advisor : installer builder
 echo  ============================================================
 echo.
 
@@ -44,16 +44,16 @@ echo       version %APPVER%
 rem ---------------------------------------------------------------- 3. programs
 echo [3/5] Building the programs (this is the slow step) ...
 python tools/fetch_baf2sql.py || goto :fail
-python -m PyInstaller --noconfirm --clean --windowed --onedir --name LCViewer --icon lcviewer.ico --paths . ^
-  --add-data "lcviewer.ico;." --hidden-import method_advisor --hidden-import advisor_core --hidden-import theme --hidden-import datasources ^
+python -m PyInstaller --noconfirm --clean --windowed --onedir --name Diakris --icon diakris.ico --paths . ^
+  --add-data "diakris.ico;." --hidden-import method_advisor --hidden-import advisor_core --hidden-import theme --hidden-import datasources ^
   --hidden-import bruker_baf --hidden-import bruker_yep --hidden-import report --hidden-import shimadzu_qgd --add-binary "vendor/baf2sql/baf2sql_c.dll;vendor/baf2sql" ^
   --add-data "vendor/baf2sql/README.txt;vendor/baf2sql" --add-data "vendor/baf2sql/THIRD-PARTY-LICENSE-README.txt;vendor/baf2sql" ^
   --add-data "vendor/baf2sql/LICENSE;vendor/baf2sql" ^
   --hidden-import rainbow --collect-submodules rainbow ^
   --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide2 --exclude-module PySide6 ^
   --exclude-module IPython --exclude-module ipywidgets --exclude-module notebook --exclude-module pytest ^
-  lc_viewer.py || goto :fail
-if not exist "dist\LCViewer\LCViewer.exe" goto :fail
+  diakris.py || goto :fail
+if not exist "dist\Diakris\Diakris.exe" goto :fail
 
 rem ---------------------------------------------------------------- 4. Inno Setup (makes the installer)
 call :findiscc
@@ -77,10 +77,10 @@ if errorlevel 1 (
     echo Retrying without the Portuguese language file ...
     "%ISCC%" /DAppVersion=%APPVER% /DNOPT installer.iss || goto :fail
 )
-if not exist "installer_output\LCViewer_Setup.exe" goto :fail
+if not exist "installer_output\Diakris_Setup.exe" goto :fail
 echo.
 echo  ============================================================
-echo   Done.  installer_output\LCViewer_Setup.exe
+echo   Done.  installer_output\Diakris_Setup.exe
 echo   Double-click it to install, or send it to colleagues.
 echo  ============================================================
 start "" explorer "%~dp0installer_output"

@@ -28,7 +28,7 @@ import numpy as np
 
 from lcd_reader import LCDFile
 
-log = logging.getLogger('lcviewer')
+log = logging.getLogger('diakris')
 
 ORGANIC = re.compile(r'acetonitrile|methanol|isopropanol|propanol|ethanol|tetrahydrofuran|thf|mecn|meoh|acn|organic', re.I)
 ASCII_EXT = ('.csv', '.txt', '.tsv', '.asc')
@@ -737,7 +737,7 @@ def _find_tool(names, extra_globs=()):
 def convert_to_mzml(path, kind):
     """Convert a Thermo .raw / Bruker .d to mzML with ThermoRawFileParser or ProteoWizard msconvert (must be installed).
     Returns the mzML path."""
-    out = tempfile.mkdtemp(prefix='lcviewer_')
+    out = tempfile.mkdtemp(prefix='diakris_')
     try:
         return _convert_into(path, kind, out)
     except BaseException:

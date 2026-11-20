@@ -88,9 +88,9 @@ def test_labels_are_never_clipped(qapp):
 
 
 def test_main_window_toolbar_status_bar_and_header(qapp, pda_csv):
-    import lc_viewer
+    import diakris
     import viewer_core as core
-    win = lc_viewer.MainWindow(os.path.abspath(pda_csv))
+    win = diakris.MainWindow(os.path.abspath(pda_csv))
     try:
         tb = win.toolbar
         texts = [a.text() for a in tb.actions() if a.text()]
@@ -118,11 +118,11 @@ def test_main_window_toolbar_status_bar_and_header(qapp, pda_csv):
 
 
 def test_window_opens_blank_then_loads_a_file(qapp, pda_csv, monkeypatch):
-    import lc_viewer, viewer_core as core
+    import diakris, viewer_core as core
     monkeypatch.setattr(core, 'app', None)
     asked = []
-    monkeypatch.setattr(lc_viewer, 'pick_file', lambda *a, **k: asked.append(1) or '')
-    win = lc_viewer.MainWindow()                                        # no file: start page, no dialog
+    monkeypatch.setattr(diakris, 'pick_file', lambda *a, **k: asked.append(1) or '')
+    win = diakris.MainWindow()                                        # no file: start page, no dialog
     try:
         assert not asked and core.app is None and not win.acts['export'].isEnabled() and win.acts['open'].isEnabled()
         win.open_path(pda_csv)
@@ -134,12 +134,12 @@ def test_window_opens_blank_then_loads_a_file(qapp, pda_csv, monkeypatch):
 
 
 def test_unreadable_first_file_keeps_the_start_page(qapp, tmp_path, monkeypatch):
-    import lc_viewer, viewer_core as core
+    import diakris, viewer_core as core
     from PyQt6 import QtWidgets
     monkeypatch.setattr(core, 'app', None)
     monkeypatch.setattr(QtWidgets.QMessageBox, 'critical', lambda *a, **k: None)
     bad = tmp_path / 'bad.csv'; bad.write_text('nothing\n', encoding='utf-8')
-    win = lc_viewer.MainWindow(str(bad))
+    win = diakris.MainWindow(str(bad))
     try:
         assert core.app is None and not win.acts['export'].isEnabled()
     finally:
