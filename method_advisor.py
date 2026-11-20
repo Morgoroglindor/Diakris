@@ -1,5 +1,5 @@
 """
-Method advisor - suggests gradient (%B window, time, flow) changes for an HPLC / LC-MS method.
+Pythia (method advisor) - suggests gradient (%B window, time, flow) changes for an HPLC / LC-MS method.
 
     python method_advisor.py [chromatogram.csv | file.lcd]
 
@@ -107,7 +107,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
         theme.register_window(self)
-        self.setWindowTitle('Method advisor')
+        self.setWindowTitle('Pythia - method advisor')
         if not theme.restore_geometry(self, 'advisor'):
             self.resize(1450, 900)
         self.runs, self.cur = [], -1
@@ -403,13 +403,13 @@ class AdvisorWindow(QtWidgets.QMainWindow):
                 t = x / 60.0 if d.unit.currentText() == 's' else x
                 name = os.path.splitext(os.path.basename(path))[0]
         except Exception as ex:
-            QtWidgets.QMessageBox.critical(self, 'Method advisor', f'Could not read {os.path.basename(path)}:\n{ex}')
+            QtWidgets.QMessageBox.critical(self, 'Pythia', f'Could not read {os.path.basename(path)}:\n{ex}')
             return
         self.add_run_arrays(name, t, y)
 
     def add_run_arrays(self, name, t, y, flow=None, gradient=None, peaks=None, pda=None, ms=None, temperature=None,
                        organic=None):
-        """Add a chromatogram given as arrays (also used by Diakris's 'Send to method advisor').
+        """Add a chromatogram given as arrays (also used by Diakris's 'Send to Pythia').
         gradient: optional [(min, %B), ...] (the viewer passes the programme stored in the .lcd method).
         peaks: integrated peaks (dicts with rt, start, end, height, area_min, fwhm_s and an optional name) to use instead
         of detecting them here; pda (t, wl, A) / ms (t_min, scans): the run's spectra, so peaks are matched by what they are."""
@@ -551,11 +551,11 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     # --------------------------------------------------------------------------------------------- analysis
     def _need_runs(self):
         if not self.runs:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Add a chromatogram first.')
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Add a chromatogram first.')
             return False
         for r in self.runs:
             if r.program is None or len(r.used()) < 2:
-                QtWidgets.QMessageBox.information(self, 'Method advisor', f'Run "{r.name}": need at least two ticked peaks.')
+                QtWidgets.QMessageBox.information(self, 'Pythia', f'Run "{r.name}": need at least two ticked peaks.')
                 return False
         return True
 
@@ -584,7 +584,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             lines = A.advise(self.main_runs(), fit, col, sy, self.goals(), eff)
             self._ctx = (col, sy, fit, eff)
         except Exception as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', str(ex)); return
         html = '<h3>Advice from the current run(s)</h3><ul>' + ''.join(f'<li>{_esc(l)}</li>' for l in lines) + '</ul>'
         if fit['notes']:
             html += '<p style="color:#B3261E"><b>Model notes:</b><br>' + '<br>'.join(_esc(n) for n in fit['notes']) + '</p>'
@@ -599,7 +599,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         try:
             col, sy, fit, eff = self._fit()
         except Exception as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', str(ex)); return
         self.btn_opt.setEnabled(False); self.status.showMessage('Optimising… (a few seconds)')
         self._ctx = (col, sy, fit, eff)
         g = self.goals(); base = self.runs[0]; others = dict(self.others)
@@ -617,7 +617,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def _opt_failed(self, msg):
         self.btn_opt.setEnabled(True); self.status.showMessage('Optimisation failed.')
-        QtWidgets.QMessageBox.warning(self, 'Method advisor', msg)
+        QtWidgets.QMessageBox.warning(self, 'Pythia', msg)
 
     def _opt_done(self, opt):
         self.btn_opt.setEnabled(True)
@@ -707,7 +707,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     # ---------------------------------------------------------------------------- robustness, map, dwell, export, report
     def check_robustness(self):
         if self.opt is None:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Run Optimise first, or pick a method on the resolution map.')
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Run Optimise first, or pick a method on the resolution map.')
             return
         self._show_robustness(); self.out.setCurrentWidget(self.robust)
 
@@ -764,7 +764,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
                 self._fit()
             self._ctx = (self.column(), self.system(), self.fit, self.eff)
         except Exception as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', str(ex)); return
         col, sy, fit, eff = self._ctx; g = self.goals(); base = self.runs[0]
         if self._map is None:                                 # first time: start from run 1's method
             self.m_end.setValue(round(base.program.phi_top * 100)); self.m_flow.setValue(base.flow)
@@ -831,23 +831,23 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         if not self._need_runs(): return
         runs = self.main_runs()
         if len(runs) < 2:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Needs at least two runs with different gradients '
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Needs at least two runs with different gradients '
                                               '(three or more give a firmer value).'); return
         QtWidgets.QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
         try:
             vd, rms = A.fit_dwell(runs, self.column(), self.system(), self.match_mode())
         except Exception as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', str(ex)); return
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         old = self.s_dwell.value(); self.s_dwell.setValue(vd); self.fit = self.opt = None
-        QtWidgets.QMessageBox.information(self, 'Method advisor', f'Dwell volume that fits the runs best: {vd:.2f} mL '
+        QtWidgets.QMessageBox.information(self, 'Pythia', f'Dwell volume that fits the runs best: {vd:.2f} mL '
                                           f'(was {old:.2f} mL; remaining misfit {rms:.3f} min rms). With only two runs, or gradients '
                                           'that differ little, the value is loose: check it with a step run when you can.')
 
     def dwell_from_step(self):
         if not (0 <= self.cur < len(self.runs)):
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Add and select the step run first.'); return
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Add and select the step run first.'); return
         r = self.runs[self.cur]
         ts, ok = QtWidgets.QInputDialog.getDouble(self, 'Dwell volume from a step run',
                                                   f'"{r.name}" is a 0 -> 100% B step with a UV-absorbing B and the column replaced by a\n'
@@ -857,14 +857,14 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         try:
             vd = A.dwell_from_step(r.t, r.y, ts, r.flow)
         except ValueError as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', str(ex)); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', str(ex)); return
         self.s_dwell.setValue(vd); self.fit = self.opt = None
         self.status.showMessage(f'Dwell volume from the step run: {vd:.2f} mL (half rise, {r.flow:g} mL/min).', 15000)
 
     def _labsolutions_text(self):
         rows = getattr(self, '_rows', None)
         if not rows:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Nothing to export yet: run Optimise, pick a method on the map, '
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Nothing to export yet: run Optimise, pick a method on the map, '
                                               'or Transfer.'); return None
         return A.labsolutions_program(rows, getattr(self, '_rows_T', None))
 
@@ -892,7 +892,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def save_report(self):
         if not self.runs:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Add a run first.'); return
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Add a run first.'); return
         p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Advice report', 'method_advice.pdf', 'PDF (*.pdf)')
         if not p:
             return
@@ -901,7 +901,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         try:
             n = advisor_report.write(self, p)
         except Exception as ex:
-            QtWidgets.QMessageBox.warning(self, 'Method advisor', f'Could not write the report:\n{type(ex).__name__}: {ex}'); return
+            QtWidgets.QMessageBox.warning(self, 'Pythia', f'Could not write the report:\n{type(ex).__name__}: {ex}'); return
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self.status.showMessage(f'Report written ({n} pages): {p}', 10000)
@@ -910,7 +910,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
     def save_method(self):
         rows = getattr(self, '_rows', None)
         if not rows:
-            QtWidgets.QMessageBox.information(self, 'Method advisor', 'Nothing to save yet: run Optimise or Transfer first.'); return
+            QtWidgets.QMessageBox.information(self, 'Pythia', 'Nothing to save yet: run Optimise or Transfer first.'); return
         p, _ = QtWidgets.QFileDialog.getSaveFileName(self, 'Save method', 'suggested_method.csv', 'CSV (*.csv)')
         if p:
             with open(p, 'w', encoding='utf-8') as fh:
@@ -1036,7 +1036,7 @@ def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     import applog
     applog.setup()
-    app = theme.make_app(argv, 'Method advisor', ACCENT)
+    app = theme.make_app(argv, 'Pythia', ACCENT)
     w = launch()
     for a in argv[1:]:
         if os.path.isfile(a) or datasources.is_data_path(a):

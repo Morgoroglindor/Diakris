@@ -1,4 +1,4 @@
-"""Method advisor additions: temperature in the model, peaks matched by what they are, target peaks, resolution map,
+"""Pythia additions: temperature in the model, peaks matched by what they are, target peaks, resolution map,
 robustness, dwell volume, LabSolutions export, LC-MS checks, the window's map / robustness / report, and Diakris' runs."""
 import numpy as np
 import pytest

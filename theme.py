@@ -1,5 +1,5 @@
 """
-theme.py - light / dark look shared by the Diakris and the method advisor.
+theme.py - light / dark look shared by Diakris and Pythia (its method advisor).
 
     theme.T            current colours (a dict that is updated in place when the theme changes)
     theme.set('dark')  switch; theme.listeners are called by theme.apply() afterwards

@@ -37,7 +37,7 @@ Name: "ptbr"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "advisoricon"; Description: "Desktop shortcut for the Method advisor"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
+Name: "advisoricon"; Description: "Desktop shortcut for Pythia (method advisor)"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: "assoc"; Description: "Open Shimadzu .lcd files with Diakris when double-clicked"; GroupDescription: "File types:"
 
 [InstallDelete]
@@ -45,6 +45,9 @@ Name: "assoc"; Description: "Open Shimadzu .lcd files with Diakris when double-c
 Type: files; Name: "{app}\LCViewer.exe"
 Type: files; Name: "{autoprograms}\LC viewer.lnk"
 Type: files; Name: "{autodesktop}\LC viewer.lnk"
+; shortcuts of the method advisor before it was called Pythia
+Type: files; Name: "{autoprograms}\Method advisor.lnk"
+Type: files; Name: "{autodesktop}\Method advisor.lnk"
 
 [Files]
 Source: "dist\Diakris\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdirs ignoreversion
@@ -52,9 +55,9 @@ Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\Diakris"; Filename: "{app}\{#AppExe}"
-Name: "{autoprograms}\Method advisor"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"
+Name: "{autoprograms}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"
 Name: "{autodesktop}\Diakris"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{autodesktop}\Method advisor"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"; Tasks: advisoricon
+Name: "{autodesktop}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"; Tasks: advisoricon
 
 [Registry]
 ; the former name's file-type entry

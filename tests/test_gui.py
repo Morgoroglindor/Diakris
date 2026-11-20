@@ -106,11 +106,11 @@ def test_main_window_toolbar_status_bar_and_header(qapp, pda_csv):
         v.msg.value = "<span class='pda-err'>Something went wrong</span>"
         assert 'Something went wrong' in win.st_msg.text()
         labels = lambda: [tb.widgetForAction(win.acts[k]).text() for k in ('open', 'advisor')]
-        assert labels() == ['Open', 'Method advisor']
+        assert labels() == ['Open', 'Pythia']
         was_dark = theme.is_dark()
         win.toggle_theme()
         assert theme.is_dark() != was_dark
-        assert labels() == ['Open', 'Method advisor']               # short toolbar labels survive a theme switch
+        assert labels() == ['Open', 'Pythia']               # short toolbar labels survive a theme switch
         win.toggle_theme()
     finally:
         core.app.close(); win.close()

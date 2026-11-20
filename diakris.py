@@ -4,7 +4,7 @@ Agilent .D / .dx, Waters .raw, ANDI .cdf, mzML, CSV/TXT, Bruker .d (analysis.baf
 Bruker .d through a converter (datasources.py).
 
     python diakris.py [data file or folder]
-    python diakris.py --advisor [chromatogram]      # the method advisor instead
+    python diakris.py --advisor [chromatogram]      # Pythia instead
 
 Without an argument it starts on a blank page. Drag a file or folder onto the window to open another one.
 (Built into Diakris.exe and the installer with BUILD_INSTALLER.bat.)
@@ -53,7 +53,7 @@ HELP_HTML = f"""
 <li><b>Mass spectrum</b> (tab MS): <i>Profile spectrum</i> where the file stores one; <i>Suggest ion types</i> tags isotopes, adducts, water loss and dimers from mass differences, and pairs [M+H]+ with [M-H]- in alternating runs (suggestions only). <i>m/z from clipboard</i> adds the EICs of a table copied from Kekulex. The delay between the UV detector and the MS is <i>MS delay</i>, under the MS plots.</li>
 <li><b>Batch</b> (<i>Tools &gt; Batch peak table</i>): the same peak in every file of a folder, one table, optional calibration line.</li>
 <li><b>MS baseline</b> (tab MS): the TIC / EIC traces can be baseline-corrected (asls, or asls between break points, which follows steps such as the TIC jump at high %B; break points are found automatically or typed).</li>
-<li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to method advisor</i> passes the run with its gradient, flow, integrated and named peaks, PDA spectra and MS ions; <i>Send this run and the compared runs</i> adds the runs of the Compare runs tab. The advisor matches peaks between runs by spectrum, ions and name, maps the resolution, checks robustness and LC-MS conditions, and writes a PDF report.</li>
+<li><b>Gradient (%B)</b> tab: overlays the pump's %B programme (read from the method stored in the .lcd, or typed in) on the chromatogram, with its own axis, and shows the %B at the time cursor (guide line on the graph and a value in the control bar); colour, line, fill, axis, range and delay are adjustable and the overlay is part of saved figures and the CSV export. <i>Tools &gt; Send chromatogram to Pythia</i> passes the run with its gradient, flow, integrated and named peaks, PDA spectra and MS ions; <i>Send this run and the compared runs</i> adds the runs of the Compare runs tab. The advisor matches peaks between runs by spectrum, ions and name, maps the resolution, checks robustness and LC-MS conditions, and writes a PDF report.</li>
 <li><b>View &gt; Theme</b>: light, dark or follow the system. Saved figures stay light unless you tick <i>Save figures in the dark theme too</i>.</li>
 <li><b>Display</b> tab: fonts, sizes, colours. <i>Save style</i> writes <code>pda_style.json</code> in your user folder (%APPDATA%\\Diakris).</li>
 </ul>
@@ -123,10 +123,10 @@ class MainWindow(QtWidgets.QMainWindow):
             export=('&Export CSV', 'export', 'Ctrl+E', 'Export the datasets ticked in the Export data tab (Ctrl+E)', V('export')),
             figures=('&Save figures', 'figure', 'Ctrl+S', 'Save the figures ticked in the Save figures tab (Ctrl+S)',
                      self.save_figures),
-            advisor=('Send chromatogram to &method advisor…', 'advisor', 'Ctrl+M',
-                     'Open the method advisor with this chromatogram, its peaks (with their names, spectra and ions) and its '
+            advisor=('Send chromatogram to &Pythia…', 'advisor', 'Ctrl+M',
+                     'Open Pythia with this chromatogram, its peaks (with their names, spectra and ions) and its '
                      'gradient (Ctrl+M)', self.to_advisor),
-            advisor_all=('Send this run and the &compared runs to the method advisor…', None, 'Ctrl+Shift+M',
+            advisor_all=('Send this run and the &compared runs to Pythia…', None, 'Ctrl+Shift+M',
                          'This run and every shown run of the Compare runs tab, at the same channel (Ctrl+Shift+M)',
                          self.to_advisor_all),
             theme=('Switch light / dark', 'theme', 'Ctrl+Shift+L', 'Switch between the light and the dark theme (Ctrl+Shift+L)',
@@ -204,7 +204,7 @@ class MainWindow(QtWidgets.QMainWindow):
         tb.setIconSize(QtCore.QSize(18, 18))
         tb.setToolButtonStyle(QtCore.Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
         tb.toggleViewAction().setVisible(False)
-        short = dict(open='Open', browse='Browse', export='Export CSV', figures='Save figures', advisor='Method advisor')
+        short = dict(open='Open', browse='Browse', export='Export CSV', figures='Save figures', advisor='Pythia')
         icon_only = ('prev', 'next', 'theme', 'help')
         for key in ('open', 'browse', 'prev', 'next', None, 'export', 'figures', None, 'advisor', 'stretch', 'theme', 'help'):
             if key is None:
@@ -302,7 +302,7 @@ class MainWindow(QtWidgets.QMainWindow):
                     **self._advisor_extras(a.ds, a.ms_delay.value if a.ms_ok else 0.0))
 
     def to_advisor(self):
-        """Open the method advisor with the first displayed channel as a run, with its peaks, spectra and gradient."""
+        """Open Pythia with the first displayed channel as a run, with its peaks, spectra and gradient."""
         self._advisor(runs=[self._advisor_run(core.app)])
 
     def to_advisor_all(self):
@@ -605,7 +605,7 @@ def make_app(argv):
 def main(argv=None):
     argv = list(sys.argv if argv is None else argv)
     applog.setup()
-    if '--advisor' in argv:                                 # same program, second window: the method advisor
+    if '--advisor' in argv:                                 # same program, second window: Pythia
         import method_advisor
         argv.remove('--advisor')
         return method_advisor.main(argv)

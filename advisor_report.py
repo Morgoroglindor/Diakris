@@ -1,5 +1,5 @@
 """
-advisor_report.py - the method advisor's results as a PDF: the runs and their methods, the advice, the model fit, the
+advisor_report.py - Pythia's results as a PDF: the runs and their methods, the advice, the model fit, the
 suggested method (table and LabSolutions time programme), its robustness, the plots and the resolution map.
 
     advisor_report.write(advisor_window, 'advice.pdf')
@@ -82,8 +82,8 @@ def write(win, path):
     import theme
     col, sy, g = win.column(), win.system(), win.goals()
     with mpl.rc_context(RC), PdfPages(path) as pdf:
-        P = _Pages(pdf, f'Method advisor report  ·  {time.strftime("%Y-%m-%d %H:%M")}')
-        P.head('Method advisor report')
+        P = _Pages(pdf, f'Pythia method report  ·  {time.strftime("%Y-%m-%d %H:%M")}')
+        P.head('Pythia method report')
         P.line(f'Column {col.length:g} x {col.id:g} mm, {col.dp:g} um (total porosity {col.eps_t:g}); dwell volume {sy.dwell_volume:g} mL; '
                f'B = {sy.organic}; {sy.temperature:g} degC; pressure limit {sy.max_pressure:g} bar; detector {sy.detector}'
                + (f' ({sy.additive})' if sy.detector == 'MS' else '') + '.', gap=0.006)
@@ -135,5 +135,5 @@ def write(win, path):
         P.line('Model predictions (LSS retention, gaussian peaks); confirm every suggestion with a run.', color=GREY)
         P.close()
         pages = pdf.get_pagecount()
-        pdf.infodict()['Title'] = 'Method advisor report'
+        pdf.infodict()['Title'] = 'Pythia method report'
     return pages

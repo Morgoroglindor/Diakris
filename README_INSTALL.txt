@@ -12,8 +12,8 @@ A. Making the installer (once, on one Windows PC with internet)
 B. Installing (on any Windows PC - no Python needed there)
    1. Double-click  Diakris_Setup.exe  and follow the wizard (Next, Next, Install).
       It installs for your user only, so no administrator password is needed.
-      You can tick: desktop shortcut, Method advisor shortcut, "open .lcd files with Diakris".
-   2. Start "Diakris" or "Method advisor" from the Start menu or the desktop.
+      You can tick: desktop shortcut, Pythia shortcut, "open .lcd files with Diakris".
+   2. Start "Diakris" or "Pythia" from the Start menu or the desktop.
    3. Uninstall like any program: Settings > Apps > Diakris.
 
    If Windows shows "Windows protected your PC" (the installer is not digitally signed):

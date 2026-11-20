@@ -1,6 +1,6 @@
 @echo off
 rem ==========================================================================================
-rem  Builds Diakris_Setup.exe, a normal Windows installer for Diakris (with the Method advisor).
+rem  Builds Diakris_Setup.exe, a normal Windows installer for Diakris (with Pythia).
 rem  Double-click this file. It checks for Python and Inno Setup and installs them if missing.
 rem  Needs an internet connection the first time; takes about 10-20 minutes.
 rem  Result: installer_output\Diakris_Setup.exe  (the people who use the programs need neither
@@ -11,7 +11,7 @@ title Building the Diakris installer
 cd /d "%~dp0"
 echo.
 echo  ============================================================
-echo   Diakris + Method advisor : installer builder
+echo   Diakris + Pythia : installer builder
 echo  ============================================================
 echo.
 

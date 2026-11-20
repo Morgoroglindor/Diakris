@@ -24,9 +24,9 @@ The viewer starts on a blank start page (Open data file, Open .D / .raw folder, 
 line opens directly. Open files with Ctrl+O, the toolbar, or by dragging a file onto the window.
 pda_style.json (Display tab > Save style) is read from the folder of the program.
 
-Method advisor (method_advisor.py, advisor_core.py)
-  python method_advisor.py [chromatogram.csv | file.lcd]   (installed: Start menu > Method advisor = Diakris.exe --advisor)
-  Also reachable from the viewer: Tools > Send chromatogram to method advisor.
+Pythia, the method advisor (method_advisor.py, advisor_core.py)
+  python method_advisor.py [chromatogram.csv | file.lcd]   (installed: Start menu > Pythia = Diakris.exe --advisor)
+  Also reachable from the viewer: Tools > Send chromatogram to Pythia.
   Enter flow + gradient of each run, the column and system data, and the targets; press
     Advise   (rules of thumb on the run) or Optimise (retention model + search).
   Two or more runs with different gradient times (2-3x) let the model fit S per compound;
@@ -67,7 +67,7 @@ Dark mode: View > Theme (light / dark / follow system) in both programs; theme.p
 Look: theme.py builds one application stylesheet from the theme colours (buttons, fields, drop-downs, tabs, scroll bars,
   menus, tables; its small arrow / check images are drawn at start-up) and sets Segoe UI; icons.py draws the toolbar icons.
   The viewer page is made of cards (plots, peaks, map) under a header with the file details; the window has a toolbar
-  (Open, Browse, previous / next file, Export CSV, Save figures, Method advisor, light / dark, help) and a status bar
+  (Open, Browse, previous / next file, Export CSV, Save figures, Pythia, light / dark, help) and a status bar
   (messages, file, cursor time, %B, channel).
 %B on the MS chromatograms: on by default (curve, axis and the guide at the MS cursor), like on the PDA chromatogram;
   tab Gradient (%B) > "Also on the MS chromatograms" turns it off.
@@ -100,7 +100,7 @@ MS baseline and mouse zoom (viewer)
   subtracted background" draws it in grey. Applies to the comparison runs, saved figures and the CSV export too
   (pda_tools.ms_background_scans / subtract_ms_background).
 
-Supported data (datasources.py; the viewer and the method advisor open them all)
+Supported data (datasources.py; the viewer and Pythia open them all)
   Format                         Status
   Shimadzu .lcd                  own reader (PDA, LC-MS 2020, method %B programme) - tested on NeoBn_2.lcd
                                  .lcd without PDA data: the 2D detector channels (Chromatogram Ch1..Ch6, 'RC' 1D streams;

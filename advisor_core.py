@@ -1,5 +1,5 @@
 """
-advisor_core.py - calculations behind the method advisor (no GUI).
+advisor_core.py - calculations behind Pythia (no GUI).
 
 Model: Linear Solvent Strength (LSS) theory, the standard description of reversed-phase gradient elution.
     log10 k(phi) = log10 kw - S * phi            phi = volume fraction of organic (0-1)
