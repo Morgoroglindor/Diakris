@@ -184,6 +184,81 @@ def draw_gradient(ax, v0, v1, file_grad, ms=False):
     return ax2
 
 
+# ------------------------------------------------------------------------------------------------ fraction collector
+# The fractions the collector took (LCDFile.fractions, Dataset.fractions) are drawn as a strip of numbered tubes along
+# the bottom of the chromatograms, optionally with faint bands over the plot. Settings: STYLE['frac'].
+FRAC_DEFAULT = dict(show=True, ms=True, numbers=True, shade=True, color='#1565C0', alpha=0.10, strip=0.06, delay=0.0,
+                    first=1, table=True, csv=True)
+_FRAC_RANGE = dict(alpha=(0.0, 0.8), strip=(0.02, 0.25), delay=(-30, 30))
+
+
+def _clean_frac(v):
+    out = dict(FRAC_DEFAULT)
+    for k, x in dict(v or {}).items():
+        if k not in FRAC_DEFAULT:
+            continue
+        d = FRAC_DEFAULT[k]
+        try:
+            if isinstance(d, bool): x = bool(x)
+            elif isinstance(d, int): x = int(np.clip(int(x), 0, 9999))
+            elif isinstance(d, float): x = float(np.clip(float(x), *_FRAC_RANGE[k]))
+            else: x = mcolors.to_hex(x)
+        except (TypeError, ValueError):
+            continue
+        out[k] = x
+    return out
+
+
+def frac_color():
+    c = STYLE['frac']['color']
+    return '#64B5F6' if theme.is_dark() and c.lower() == FRAC_DEFAULT['color'].lower() else c
+
+
+def frac_list(fractions):
+    """The fractions as drawn: [(tube number, start, end), ...] with the delay and the first tube number applied."""
+    f = STYLE['frac']
+    return [(q['tube'] + f['first'] - 1, q['start'] + f['delay'], q['end'] + f['delay']) for q in fractions or []]
+
+
+def frac_wanted(fractions, ms=False):
+    f = STYLE['frac']
+    return bool(fractions and f['show'] and (f['ms'] or not ms))
+
+
+def fraction_of(fractions, a, b):
+    """Tube numbers collecting any part of the time window a..b, as text ('4' or '4–6'); '' when none."""
+    tubes = [n for n, s, e in frac_list(fractions) if s < b and e > a]
+    if not tubes:
+        return ''
+    return str(tubes[0]) if len(tubes) == 1 else f'{tubes[0]}–{tubes[-1]}'
+
+
+def draw_fractions(ax, v0, v1, fractions, ms=False):
+    """Numbered tubes along the bottom of ax (and faint bands over the plot)."""
+    if not frac_wanted(fractions, ms):
+        return
+    from matplotlib.patches import Rectangle
+    f = STYLE['frac']; col = frac_color(); tr = ax.get_xaxis_transform(); h = f['strip']
+    fig = ax.get_figure()
+    axw_pt = fig.get_size_inches()[0] * ax.get_position().width * 72.0
+    fs = STYLE['annot_size'] * 0.95
+    for k, (n, a, b) in enumerate(frac_list(fractions)):
+        if b < v0 or a > v1:
+            continue
+        odd = k % 2
+        if f['shade'] and f['alpha'] > 0:
+            ax.axvspan(a, b, color=col, alpha=f['alpha'] * (0.55 if odd else 1.0), lw=0, zorder=0.3)
+        ax.add_patch(Rectangle((a, 0), b - a, h, transform=tr, facecolor=col, alpha=0.22 if odd else 0.42, lw=0,
+                               zorder=0.6))
+        for x in (a, b):
+            ax.plot([x, x], [0, h], transform=tr, color=col, lw=0.7 * STYLE['line_scale'], zorder=0.7, solid_capstyle='butt')
+        if f['numbers']:
+            c0, c1 = max(a, v0), min(b, v1)
+            if (c1 - c0) / (v1 - v0) * axw_pt >= 0.62 * fs * len(str(n)) + 2:
+                ax.text((c0 + c1) / 2, h / 2, str(n), transform=tr, ha='center', va='center', fontsize=fs, zorder=0.8,
+                        clip_on=True)
+
+
 
 # ------------------------------------------------------------------------------------------------ reference spectra
 # Stored in STYLE['refs'] (name, wavelengths, absorbances, colour, line style, ...) so they travel with the saved style.
@@ -267,7 +342,7 @@ STYLE_DEFAULT = dict(
     accent='#8C2155', ink='#222222', ms_color='#000000',
     palette=list(PALETTES['Tableau (default)']), pins=list(PIN_PALETTES['Default']),
     cmap='viridis', fill_alpha=0.3, peak_colors=True,
-    spec={}, mss={}, grad=dict(GRAD_DEFAULT), refs=[], refs_opts=dict(REF_OPTS))                                         # per-plot settings of the UV-Vis and mass spectra (see PANEL_KEYS)
+    spec={}, mss={}, grad=dict(GRAD_DEFAULT), frac=dict(FRAC_DEFAULT), refs=[], refs_opts=dict(REF_OPTS))                                         # per-plot settings of the UV-Vis and mass spectra (see PANEL_KEYS)
 STYLE_PRESETS = {                                           # applied on top of the default style
     'Default (screen)': {},
     'Publication (small, 8 pt)': dict(font_size=8.0, label_size=9.0, title_size=8.0, legend_size=7.0, annot_size=6.5,
@@ -301,6 +376,7 @@ def clean_style(s):
             if isinstance(d, bool): v = bool(v)
             elif isinstance(d, float): v = float(np.clip(float(v), *_STYLE_RANGE[k]))
             elif k == 'grad': v = _clean_grad(v)
+            elif k == 'frac': v = _clean_frac(v)
             elif k == 'refs': v = _clean_refs(v)
             elif k == 'refs_opts': v = _clean_refopts(v)
             elif isinstance(d, dict):                         # per-plot settings
@@ -615,8 +691,9 @@ class Dataset:
     """One open data file: the reader (`source`, with the LCDFile interface), the PDA matrix (t in min, wl in nm,
     A = time x wavelength) and the %B programme stored in the file's method (`grad`, or None)."""
 
-    def __init__(self, source, t, wl, A, grad=None):
+    def __init__(self, source, t, wl, A, grad=None, fractions=None):
         self.source, self.t, self.wl, self.A, self.grad = source, t, wl, A, grad
+        self.fractions = list(fractions or [])               # [dict(tube, start, end), ...] from the fraction collector
 
     @classmethod
     def load(cls, path):
@@ -633,7 +710,12 @@ class Dataset:
         except Exception:
             log.warning('Could not read the %%B programme of %s', path, exc_info=True)
             grad = None
-        return cls(src, t, wl, A, grad)
+        try:
+            fr = src.fractions() if hasattr(src, 'fractions') else []
+        except Exception:
+            log.warning('Could not read the fractions of %s', path, exc_info=True)
+            fr = []
+        return cls(src, t, wl, A, grad, fr)
 
     def close(self):
         self.source.close()
@@ -1113,6 +1195,8 @@ class PDAApp:
                                    'To save the four plots as one figure, tick <i>PDA + MS (one figure)</i> in Save figures.')))
             names.append('MS')
         pages.append(self._grad_page(page, row, note)); names.append('Gradient (%B)')
+        if self.ds.fractions:
+            pages.append(self._frac_page(page, row, note)); names.append('Fractions')
         pages.append(self._ref_page(page, row, note)); names.append('Reference spectra')
         pages.append(self._cmp_page(page, row, note)); names.append('Compare runs')
         # display style
@@ -1278,6 +1362,125 @@ class PDAApp:
                     note('The %B curve is the pump programme stored in the method of the .lcd file (read automatically) or the points '
                          'you type; the chromatogram keeps the left axis. Everything here is part of the style: <i>Save style</i> in '
                          'the Display tab keeps it, and saved figures and the CSV export include the overlay.'))
+
+    # ---- fraction collector (tab 'Fractions', only for files that record fractions)
+    _FRAC_WIDGETS = (('f_show', 'show'), ('f_ms', 'ms'), ('f_num', 'numbers'), ('f_shade', 'shade'), ('f_color', 'color'),
+                     ('f_alpha', 'alpha'), ('f_strip', 'strip'), ('f_delay', 'delay'), ('f_first', 'first'),
+                     ('f_table', 'table'), ('f_csv', 'csv'))
+
+    def _frac_page(self, page, row, note):
+        px = lambda v: w.Layout(width=f'{v}px')
+        D = lambda d, dw=150: dict(description=d, style={'description_width': f'{dw}px'})
+        sub = lambda s: w.HTML(f"<div class='pda-sub'>{s}</div>")
+        self._flock = True
+        self.f_show = w.Checkbox(True, description='Show the fractions on the chromatogram', indent=False, layout=px(310))
+        self.f_ms = w.Checkbox(True, description='Also on the MS chromatograms', indent=False, layout=px(250))
+        self.f_num = w.Checkbox(True, description='Tube numbers', indent=False, layout=px(150))
+        self.f_shade = w.Checkbox(True, description='Bands over the plot', indent=False, layout=px(180))
+        self.f_color = w.ColorPicker(concise=False, layout=px(250), **D('Colour', 150))
+        self.f_alpha = w.FloatSlider(value=0.1, min=0.0, max=0.8, step=0.01, continuous_update=False, readout_format='.2f',
+                                     layout=px(380), **D('Band opacity', 150))
+        self.f_strip = w.FloatSlider(value=0.06, min=0.02, max=0.25, step=0.01, continuous_update=False, readout_format='.2f',
+                                     layout=px(380), **D('Strip height (of plot)', 150))
+        self.f_delay = w.BoundedFloatText(value=0.0, min=-30, max=30, step=0.01, layout=px(250), **D('Shift (min)', 150))
+        self.f_delay.tooltip = ('Moves the fractions on the time axis, e.g. by the detector-to-collector delay when the '
+                                'times in the file are the valve times.')
+        self.f_first = w.BoundedIntText(value=1, min=0, max=9999, step=1, layout=px(250), **D('First tube number', 150))
+        self.f_table = w.Checkbox(True, description='“fraction” column in the peak table', indent=False, layout=px(300))
+        self.f_csv = w.Checkbox(True, description='Tube column in the chromatogram CSV', indent=False, layout=px(300))
+        self.f_copy = w.Button(description='Copy the fraction table', layout=px(180))
+        self.f_reset = w.Button(description='Reset fraction style', layout=px(160))
+        self.f_list = w.HTML()
+        for a, k in self._FRAC_WIDGETS:
+            getattr(self, a).observe(self._safe(lambda ch, k=k: self._on_frac(k, ch)), 'value')
+        self.f_copy.on_click(self._safe(lambda _b: self._copy_fractions()))
+        self.f_reset.on_click(self._safe(lambda _b: self._frac_reset()))
+        self._flock = False
+        self._frac_ready = True
+        self._push_frac()
+        return page(row(self.f_show, self.f_ms), row(self.f_num, self.f_shade),
+                    w.HBox([w.VBox([sub('Look'), self.f_color, self.f_alpha, self.f_strip],
+                                   layout=w.Layout(width='49%', min_width='420px')),
+                            w.VBox([sub('Timing and numbering'), self.f_delay, self.f_first, row(self.f_table), row(self.f_csv),
+                                    row(self.f_copy, self.f_reset)], layout=w.Layout(width='49%', min_width='420px'))],
+                           layout=w.Layout(align_items='flex-start', flex_flow='row wrap', justify_content='space-between')),
+                    sub('Fractions collected in this run'), self.f_list,
+                    note('Read from the fraction collector report stored in the .lcd file (start and end of every tube). '
+                         'These settings are part of the style (<i>Save style</i> in the Display tab); saved figures include the strip.'))
+
+    def fraction_rows(self):
+        """[(tube, start, end, volume mL or None, peaks), ...] of the open file, as drawn."""
+        flow = (self.ds.grad or {}).get('flow')
+        peaks = [q for q in getattr(self, 'rows', []) if q.get('sign', 1) > 0]
+        out = []
+        for n, a, b in frac_list(self.ds.fractions):
+            inside = [q for q in peaks if a <= q['rt'] < b]
+            lab = ', '.join(self.name_of(q) or f"{q['rt']:.2f}" for q in inside)
+            out.append((n, a, b, (b - a) * flow if flow else None, lab))
+        return out
+
+    def _fraction_html(self):
+        rows = self.fraction_rows()
+        vol = any(r[3] is not None for r in rows)
+        head = ('<th>tube</th><th>start (min)</th><th>end (min)</th><th>duration (s)</th>' + ('<th>volume (mL)</th>' if vol else '')
+                + "<th class='l'>peak apexes inside</th>")
+        body = ''.join(f"<tr><td>{n}</td><td>{a:.3f}</td><td>{b:.3f}</td><td>{60 * (b - a):.0f}</td>"
+                       + (f"<td>{v:.3f}</td>" if vol else '') + f"<td class='l'>{html.escape(p)}</td></tr>"
+                       for n, a, b, v, p in rows)
+        try:
+            prog = self.ds.source.fraction_program() if hasattr(self.ds.source, 'fraction_program') else []
+        except Exception:
+            prog = []
+        txt = f"{len(rows)} fraction(s), {rows[0][1]:.2f}–{rows[-1][2]:.2f} min." if rows else 'No fractions.'
+        if prog:
+            txt += ' Collector programme: ' + ', '.join(f'{c} at {t:g} min' for t, c in prog) + '.'
+        elif rows:
+            txt += ' No time programme: the collector was triggered by the peaks (level / slope).'
+        return (f"<div class='pda-note' style='margin:2px 0 4px'>{html.escape(txt)}</div>"
+                f"<table class='pda-table'><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>")
+
+    def fraction_text(self):
+        lines = ['tube\tstart (min)\tend (min)\tvolume (mL)\tpeaks']
+        for n, a, b, v, p in self.fraction_rows():
+            lines.append(f"{n}\t{a:.3f}\t{b:.3f}\t{'' if v is None else f'{v:.3f}'}\t{p}")
+        return '\n'.join(lines)
+
+    def _copy_fractions(self):
+        from PyQt6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self.fraction_text())
+
+    def _on_frac(self, key, ch):
+        if self._flock:
+            return
+        f = dict(STYLE['frac']); f[key] = ch['new']
+        STYLE['frac'] = _clean_frac(f)
+        self._push_frac(); self._redraw_frac()
+
+    def _frac_reset(self):
+        STYLE['frac'] = dict(FRAC_DEFAULT)
+        self._push_frac(); self._redraw_frac()
+
+    def _redraw_frac(self):
+        self.draw_main()
+        if self.ms_ok:
+            self.draw_ms_chrom()
+        self.table_box.value = self.table_html()
+        self._export_preview()
+
+    def _push_frac(self):
+        """STYLE['frac'] -> the Fractions tab (no redraw)."""
+        if not getattr(self, '_frac_ready', False):
+            return
+        f = STYLE['frac']; self._flock = True
+        try:
+            for a, k in self._FRAC_WIDGETS:
+                wd = getattr(self, a)
+                if wd.value != f[k]:
+                    wd.value = f[k]
+            self.f_alpha.disabled = not f['shade']
+            self.f_list.value = self._fraction_html()
+        finally:
+            self._flock = False
 
     def _on_grad(self, key, ch):
         if self._glock:
@@ -2696,6 +2899,7 @@ class PDAApp:
             for p in self.pw:
                 self._push_panel(p)
             self._push_grad()
+            self._push_frac()
             self._push_refs()
         finally:
             self._slock = False
@@ -2829,7 +3033,7 @@ class PDAApp:
     def _on_style_preset(self, ch):
         if self._slock or not ch['new']:
             return
-        keep = {k: STYLE[k] for k in ('font', 'unit', 'accent', 'ink', 'ms_color', 'palette', 'pins', 'cmap', 'fill_alpha', 'peak_colors', 'grad', 'refs', 'refs_opts')}
+        keep = {k: STYLE[k] for k in ('font', 'unit', 'accent', 'ink', 'ms_color', 'palette', 'pins', 'cmap', 'fill_alpha', 'peak_colors', 'grad', 'frac', 'refs', 'refs_opts')}
         keep.update({p: {k: v for k, v in STYLE[p].items() if k in ('color', 'raw_color', 'label_color')} for p in ('spec', 'mss')})
         self._slock = True; self.st_preset.value = ''; self._slock = False
         self.set_style(dict(STYLE_DEFAULT, **keep, **STYLE_PRESETS[ch['new']]), f"Preset “{html.escape(ch['new'])}” applied (colours and font kept).")
@@ -4216,6 +4420,7 @@ class PDAApp:
         if lab and not fast:
             label_peaks(ax, marks, v0, v1, y0, y1, axw, AX_H, lift=self.lab_lift.value)
         if not fast: minor_ticks(ax)
+        draw_fractions(ax, v0, v1, self.ds.fractions, False)
         ax2 = draw_gradient(ax, v0, v1, self.ds.grad, False)
         self._make_gcur(ax2, v0, v1, 'C')
         ax.set_xlabel('Time (min)')
@@ -4465,6 +4670,7 @@ class PDAApp:
             legend(ax, loc='lower right', bbox_to_anchor=(1.0, 1.0), ncol=min(len(self.ms_res) + len(self._cmp_ms_traces()), 4),
                    borderaxespad=0.15, handlelength=1.6)
         if not fast: minor_ticks(ax)
+        draw_fractions(ax, v0, v1, self.ds.fractions, True)
         ax2 = draw_gradient(ax, v0, v1, self.ds.grad, True)
         self._make_gcur(ax2, v0, v1, 'MC')
         ax.set_xlabel('Time (min)'); ax.set_ylabel('Normalized intensity' if norm else 'Intensity' + unit)
@@ -4715,6 +4921,8 @@ class PDAApp:
                         'FWHM (s)': round(q['fwhm_s'], 1)})
             out[-1].update({'S/N': q.get('sn', np.nan), 'Rs': q.get('rs', np.nan), 'tailing': q.get('tailing', np.nan),
                             'N': q.get('plates', np.nan), 'purity': q.get('purity', np.nan)})
+            if self.ds.fractions and STYLE['frac']['table']:
+                out[-1]['fraction'] = fraction_of(self.ds.fractions, q['start'], q['end'])
             if named:
                 out[-1] = {'name': self.name_of(q, id(q) in ms_ids), **out[-1]}
             if nums is not None:
@@ -4723,12 +4931,15 @@ class PDAApp:
 
     def table_html(self):
         df = self.table()
+        if getattr(self, '_frac_ready', False):              # the fraction list names the peaks inside each tube
+            self.f_list.value = self._fraction_html()
         if not len(df):
             return ("<div class='pda-note' style='padding:8px 10px'>No peaks above the threshold. Lower k in Peak detection, "
                     "widen the detection window, or integrate a manual window.</div>")
-        left = ('channel', 'unit', 'source', 'name')
+        left = ('channel', 'unit', 'source', 'name', 'fraction')
         tips = {'S/N': 'height / noise σ of the trace', 'Rs': 'resolution to the next peak of the same trace',
-                'tailing': 'USP tailing factor (at 5 % of the height)', 'N': 'theoretical plates, 5.54 (tR / w½)²',
+                'tailing': 'USP tailing factor (at 5 % of the height)',
+                'fraction': 'fraction collector tube(s) that collected part of the peak (start to end)', 'N': 'theoretical plates, 5.54 (tR / w½)²',
                 'purity': f'PDA peak purity: spectra on both slopes vs the apex (1000 = same shape); flagged under '
                           f'{PURITY_FLAG} when S/N ≥ {PURITY_MIN_SN}'}
         head = ''.join(f"<th class='{'l' if c in left else ''}' title='{html.escape(tips.get(c, ''))}'>{html.escape(c)}</th>"
@@ -4787,6 +4998,11 @@ class PDAApp:
         if grad_wanted(self.ds.grad, False) and STYLE['grad']['csv']:
             gt, gy = grad_curve(self.ds.grad)
             cols.append(('B (%)', np.interp(self.ds.t[m], gt, gy, left=np.nan, right=np.nan)))
+        if self.ds.fractions and STYLE['frac']['csv']:
+            tube = np.full(m.sum(), np.nan); tt = self.ds.t[m]
+            for n, a, b in frac_list(self.ds.fractions):
+                tube[(tt >= a) & (tt < b)] = n
+            cols.append(('Fraction (tube)', tube))
         rng = ', zoomed range' if self.ex_range.value else ''
         return dict(title=f'Chromatogram{rng}', tag=f'chromatogram_{self._chs_tag()}', df=self._frame(cols))
 

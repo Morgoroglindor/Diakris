@@ -134,6 +134,45 @@ class LCDFile:
             pts.insert(0, (0.0, pts[0][1]))                     # the pump holds the first value from the start
         return dict(points=pts, flow=param('LPGE$tflow'), temperature=param('OVEN$ovent'))
 
+    # ----------------------------------------------------------------------- fraction collector
+    def fractions(self):
+        """Fractions the fraction collector (FRC) took during the run: [dict(tube=1, start=min, end=min), ...] ([] when
+        none). Stream 'Fraction Collection Data/Fraction Report': uint16 count at byte 4, then from byte 48 one 40-byte
+        record per fraction: int32 index (0-based), int32 (0), int32 start and end in ms."""
+        p = 'Fraction Collection Data/Fraction Report'
+        if not self.ole.exists(p):
+            return []
+        b = self._read(p)
+        if len(b) < 48:
+            return []
+        n = struct.unpack_from('<H', b, 4)[0]
+        out = []
+        for k in range(n):
+            o = 48 + 40 * k
+            if o + 16 > len(b):
+                break
+            i, _rack, a, e = struct.unpack_from('<4i', b, o)
+            if 0 <= a < e:
+                out.append(dict(tube=i + 1, start=a / 60000.0, end=e / 60000.0))
+        return out
+
+    def fraction_program(self):
+        """Time programme of the fraction collector: [(min, 'start' | 'stop'), ...] (stream 'LC Instrument
+        Parameters/Fraction Collector Program': int32 count, then 12-byte lines: int32 ms, int32 command 4 / 5, int32, 1 byte)."""
+        p = 'LC Instrument Parameters/Fraction Collector Program'
+        if not self.ole.exists(p):
+            return []
+        b = self._read(p)
+        if len(b) < 4:
+            return []
+        n = struct.unpack_from('<i', b, 0)[0]
+        out = []
+        for k in range(max(0, min(n, (len(b) - 4) // 13))):
+            ms, cmd, _v = struct.unpack_from("<3i", b, 4 + 13 * k)
+            if cmd in (4, 5):
+                out.append((ms / 60000.0, 'start' if cmd == 4 else 'stop'))
+        return out
+
     # ----------------------------------------------------------------------- MS
     def _load_ms(self):
         ms = self._read('Mass Raw Data/MS Raw Data')
