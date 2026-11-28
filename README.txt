@@ -56,6 +56,11 @@ Pythia, the method advisor (method_advisor.py, advisor_core.py)
   the control bar next to the buttons; both can be turned off or restyled (colour, width, style, decimals).
   Settings are part of the style (Save style keeps them); saved figures include the overlay.
 
+Files without spectra (a detector trace or the TIC only; viewer_core PDAApp.trace_only)
+  No spectrum panel, wavelength slider, λ range, pin / λmax buttons, Spectrum and Reference spectra tabs or
+  time x wavelength map; the Channel tab is called Trace. The chromatogram is wider and a side list shows the peaks
+  (time, area, name, tube) or the fraction tubes; a click moves the time cursor there.
+
 Fraction collector (viewer, tab "Fractions", shown for runs that collected fractions)
   Read from the .lcd file (lcd_reader.LCDFile.fractions: stream "Fraction Collection Data/Fraction Report", uint16
   count at byte 4, from byte 48 one 40-byte record per tube: int32 index, int32 0, int32 start / end in ms;

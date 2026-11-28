@@ -67,3 +67,23 @@ def test_gradient_from_the_binary_time_programme():
     with LCDFile(os.path.join(NEOS, 'NeoBn_Neutralizada_5-35-42min3.lcd')) as f:
         g = f.method_gradient()
     assert g['flow'] == 1.0 and (42.0, 35.0) in g['points'] and g['points'][0] == (0.0, 5.0) and (50.0, 95.0) in g['points']
+
+
+@pytest.mark.skipif(not os.path.isfile(os.path.join(NEOS, 'NeoBn_Neutralizada3.lcd')), reason='Neos sample files not here')
+def test_trace_only_layout_lists_peaks_and_fractions(qapp):
+    """A detector trace: no spectrum panel or spectrum tabs; a side list of tubes / peaks moves the time cursor."""
+    import viewer_core as core
+    v = core.start(core.Dataset.load(os.path.join(NEOS, 'NeoBn_Neutralizada3.lcd'))); v.ui()
+    try:
+        assert v.trace_only and v.speccol is not None and v.img_spec not in v._ui_parts['pda'].children
+        names = [v.tabs.get_title(i) for i in range(len(v.tabs.children))] if hasattr(v.tabs, 'get_title') else []
+        if names:
+            assert 'Spectrum' not in names and 'Reference spectra' not in names and names[0] == 'Trace'
+        assert v.sd_mode.value == 'frac' and v.sd_list.options[0][0].startswith('Tube 1')
+        v.sd_list.value = v.sd_list.options[2][1]
+        n, a, b = core.frac_list(v.ds.fractions)[2]
+        assert a <= v.tsel.value <= b + v.dt
+        v.sd_mode.value = 'peaks'
+        assert v.sd_list.options and 'min' in v.sd_list.options[0][0]
+    finally:
+        v.close()

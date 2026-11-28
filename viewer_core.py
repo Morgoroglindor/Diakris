@@ -1106,6 +1106,7 @@ class PDAApp:
         if own and (not settings or settings.get('src_format') != getattr(self.ds.source, 'format', '')):   # unless the last file was the same type
             for k, val in own.items():
                 getattr(self, k).value = val
+        self.trace_only = not self._has_pda()               # detector trace(s) / TIC only: the layout drops the spectrum
         # ---- figures
         img = lambda pct: w.Image(format='png', layout=w.Layout(width=f'{pct:.3f}%', height='auto', margin='0'))
         self.img_chrom, self.img_spec, self.img_heat = img(COL_L), img(COL_R), img(100)
@@ -1180,6 +1181,9 @@ class PDAApp:
                         note('Pinned spectra are drawn with the same smoothing, averaging and subtraction as the cursor spectrum.'))
         pages, names = [channel, baseline, detect, manual, spectrum, peaknames], ['Channel', 'Baseline', 'Peak detection',
                                                                                  'Manual windows', 'Spectrum', 'Peak names']
+        if self.trace_only:                                  # a detector trace: no spectra to look at
+            del pages[4], names[4]
+            names[0] = 'Trace'
         if self.ms_ok:
             pages.append(page(row(self.ev, self.ms_prec, self.tic_on, self.ms_norm), row(self.eic_txt, w.Label('± m/z'), self.eic_tol, self.eic_clip),
                               row(self.fm_txt, self.fm_add, self.fm_eic, self.fm_iso), self.fm_info,
@@ -1197,7 +1201,10 @@ class PDAApp:
         pages.append(self._grad_page(page, row, note)); names.append('Gradient (%B)')
         if self.ds.fractions:
             pages.append(self._frac_page(page, row, note)); names.append('Fractions')
-        pages.append(self._ref_page(page, row, note)); names.append('Reference spectra')
+        if not self.trace_only:
+            pages.append(self._ref_page(page, row, note)); names.append('Reference spectra')
+        else:
+            self._ref_page(page, row, note)                  # its widgets exist (styles, sessions) but are not shown
         pages.append(self._cmp_page(page, row, note)); names.append('Compare runs')
         # display style
         sub = lambda s: w.HTML(f"<div class='pda-sub'>{s}</div>")
@@ -1273,6 +1280,8 @@ class PDAApp:
 
     def _apply_layout(self):
         cl = self._split('spec')
+        if self.trace_only and not self.ms_ok:               # the side list is narrower than a spectrum
+            cl = cl + 0.42 * (100 - cl)
         self.img_chrom.layout.width = f'{cl:.3f}%'
         if self._root is not None:
             self.speccol.layout.width = f'{100 - cl:.3f}%'
@@ -2157,8 +2166,8 @@ class PDAApp:
         src = self.ds.source
         kind = ('GC-MS' if 'GC-MS' in getattr(self.ds.source, 'format', '') else 'LC-MS') if self.ms_ok else ('PDA' if len(self.ds.wl) > 2 else 'Trace')
         fmt = getattr(src, 'format', '') or KIND_NAMES.get(kind_of(src.path) or '', '')
-        bits = [f"{len(self.ds.t)} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min",
-                f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"]
+        bits = ([f"{len(self.ds.t)} points", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min"] if self.trace_only else
+                [f"{len(self.ds.t)} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min", f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"])
         if self.ms_ok:
             bits.append(f"MS: {len(src.events)} event{'s' if len(src.events) != 1 else ''}")
         if fmt:
@@ -2191,7 +2200,7 @@ class PDAApp:
                        w.HBox([lab('View (min)'), self.view, self.zoom], layout=w.Layout(align_items='center'))],
                       layout=w.Layout(width=f'{COL_L - 0.6:.2f}%'))
         right = w.VBox([w.HBox([self.btn_prev, self.btn_next, self.jump], layout=w.Layout(align_items='center')),
-                        w.HBox([self.btn_pin, self.btn_unpin, self.btn_lmax, self.g_now],
+                        w.HBox(([] if self.trace_only else [self.btn_pin, self.btn_unpin, self.btn_lmax]) + [self.g_now],
                                layout=w.Layout(align_items='center', flex_flow='row wrap'))],
                        layout=w.Layout(width=f'{COL_R - 0.6:.2f}%'))
         nav = w.HBox([left, right], layout=w.Layout(justify_content='space-between'))
@@ -2211,7 +2220,10 @@ class PDAApp:
                            w.HBox([axl('Y range'), self.sp_y, self.sp_yauto, self.sp_reset],
                                   layout=w.Layout(align_items='center', flex_flow='row wrap'))],
                           layout=w.Layout(padding='0 4px'))
-        speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
+        if self.trace_only:
+            speccol = self.speccol = self._side_panel()
+        else:
+            speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
         table = w.VBox([self.table_box]); table.add_class('pda-scroll')
         # the wavelength column is as tall as the chromatogram picture: label by the title, slider along the plot, value
         # by the time axis (the 3 columns share the width so the chromatogram and the spectrum keep the same height)
@@ -2219,7 +2231,9 @@ class PDAApp:
         self.img_chrom.on_resize(lambda _w, h: setattr(wlcol.layout, 'height', f'{max(int(h), 120)}px'))
         P = self._ui_parts = dict(
             top=[head, self.fb_panel, self.log],
-            pda=w.HBox([wlcol, self.img_chrom, speccol], layout=w.Layout(width='100%', align_items='flex-start')),
+            pda=w.HBox(([w.Label('', layout=w.Layout(width=f'{WLCOL_PX}px'))] if self.ms_ok else []) + [self.img_chrom, speccol]
+                       if self.trace_only else [wlcol, self.img_chrom, speccol],
+                       layout=w.Layout(width='100%', align_items='flex-start')),
             nav=nav, tabs=self.tabs, table=table, plots=self._card(),
             peaks=self._card([sec('Peaks'), self.status, table]),
             heat=self._card([sec('Time × wavelength map'), self.img_heat]))
@@ -2233,13 +2247,71 @@ class PDAApp:
             P.update(ms_sec=sec('Mass spectrometry'), msnav=msnav, ms_card=self._card(),
                      ms=w.HBox([w.Label('', layout=w.Layout(width=f'{WLCOL_PX}px')), self.img_msc, self.img_mss],
                                layout=w.Layout(width='100%', align_items='flex-start')))     # same columns: time axes line up
-        if getattr(self.ds.source, 'note', '') or getattr(self.ds.source, 'format', ''):
-            P['top'].insert(1, w.HTML("<div class='pda-note'>" + html.escape(getattr(self.ds.source, 'format', '')) + (': ' if getattr(self.ds.source, 'note', '') else '')
-                                      + html.escape(getattr(self.ds.source, 'note', '')) + '</div>'))
+        fmt, nt = getattr(self.ds.source, 'format', '') or '', getattr(self.ds.source, 'note', '') or ''
+        if self.trace_only:
+            nt = self._trace_banner()
+        if fmt or nt:
+            P['top'].insert(1, w.HTML("<div class='pda-note'>" + ': '.join(html.escape(x) for x in (fmt, nt) if x) + '</div>'))
         app = w.VBox(self._arrangement(), layout=w.Layout(width='100%', padding='8px 12px 12px 12px', gap='10px'))
         app.add_class('pda-app')
         self._root = app; self._apply_layout()
         return app
+
+    def _trace_banner(self):
+        """One line for files without spectra: what the plot shows."""
+        src = self.ds.source
+        if self.ms_ok and 'TIC' in (getattr(src, 'note', '') or ''):
+            return 'MS only: the chromatogram shows the TIC; there are no UV-vis spectra in this file.'
+        m = re.search(r'channel\(s\) (.*?) (?:is|are) shown', getattr(src, 'note', '') or '')
+        what = m.group(1) if m else 'the detector trace'
+        return f'Detector trace only ({what}): no spectra in this file.'
+
+    def _side_panel(self):
+        """Peaks / fractions list next to the chromatogram (files without spectra). A click moves the time cursor."""
+        px = lambda v: w.Layout(width=f'{v}px')
+        opts = [('Peaks', 'peaks')] + ([('Fractions', 'frac')] if self.ds.fractions else [])
+        self.sd_mode = w.ToggleButtons(options=opts, value='frac' if self.ds.fractions else 'peaks',
+                                       style={'button_width': '90px'})
+        self.sd_list = w.Select(options=[], rows=16, layout=w.Layout(width='100%'))
+        self.sd_info = w.HTML()
+        self._sd_lock = False
+        self.sd_mode.observe(self._safe(lambda ch: self._side_fill()), 'value')
+        self.sd_list.observe(self._safe(self._on_side_pick), 'value')
+        box = w.VBox([self.sd_mode, self.sd_list, self.sd_info], layout=w.Layout(width=f'{COL_R:.3f}%', padding='4px 6px'))
+        if len(opts) == 1:
+            self.sd_mode.layout.display = 'none'
+        self._side_fill()
+        return box
+
+    def _side_fill(self):
+        if not hasattr(self, 'sd_list'):
+            return
+        frac = self.sd_mode.value == 'frac'
+        items = []
+        if frac:
+            for n, a, b, v, pk in self.fraction_rows():
+                items.append((f"Tube {n}   {a:.2f}–{b:.2f} min" + (f"   {pk}" if pk else ''), ('t', (a + b) / 2)))
+            info = 'Click a tube to put the time cursor in it.'
+        else:
+            peaks = sorted((q for q in getattr(self, 'rows', []) if q.get('sign', 1) > 0), key=lambda q: q['rt'])
+            for q in peaks:
+                nm = self.name_of(q) or ''
+                tb = fraction_of(self.ds.fractions, q['start'], q['end']) if self.ds.fractions else ''
+                items.append((f"{q['rt']:.2f} min   {q['area_s']:.0f}" + (f'   {nm}' if nm else '') + (f'   tube {tb}' if tb else ''),
+                              ('t', float(q['rt']))))
+            info = 'Retention time, area (unit·s)' + (', name' if getattr(self, 'names', None) else '') + \
+                   (', fraction tube' if self.ds.fractions else '') + '. Click a peak to go to it.'
+        self._sd_lock = True
+        try:
+            self.sd_list.options = [(lab, (i, v)) for i, (lab, v) in enumerate(items)]
+        finally:
+            self._sd_lock = False
+        self.sd_info.value = f"<div class='pda-note'>{html.escape(info) if items else ('No fractions.' if frac else 'No peaks.')}</div>"
+
+    def _on_side_pick(self, ch):
+        if self._sd_lock or ch['new'] is None:
+            return
+        self.tsel.value = float(ch['new'][1][1])
 
     def _arrangement(self):
         """Top-to-bottom order of the page: header, the plots card, the control tabs, the peaks card, the map card.
@@ -2255,7 +2327,7 @@ class PDAApp:
         if self.ms_ok and not under:
             P['ms_card'].children = [P['ms_sec'], P['ms'], P['msnav']]
             order.append(P['ms_card'])
-        return order + [P['heat']]
+        return order + ([] if self.trace_only else [P['heat']])
 
     def _rearrange(self, ch=None):
         if self._root is not None:
@@ -4933,6 +5005,7 @@ class PDAApp:
         df = self.table()
         if getattr(self, '_frac_ready', False):              # the fraction list names the peaks inside each tube
             self.f_list.value = self._fraction_html()
+        self._side_fill()
         if not len(df):
             return ("<div class='pda-note' style='padding:8px 10px'>No peaks above the threshold. Lower k in Peak detection, "
                     "widen the detection window, or integrate a manual window.</div>")
