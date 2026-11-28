@@ -58,3 +58,12 @@ def test_real_fraction_report_and_programme():
         assert f.fraction_program() == [(22.5, 'start'), (26.0, 'stop'), (30.0, 'start'), (34.0, 'stop')]
     with LCDFile(os.path.join(NEOS, 'NeoBlue_1.lcd')) as f:
         assert f.fractions() == []
+
+
+@pytest.mark.skipif(not os.path.isfile(os.path.join(NEOS, 'NeoBn_Neutralizada_5-35-42min3.lcd')), reason='Neos sample files not here')
+def test_gradient_from_the_binary_time_programme():
+    """These files have no XML method: the %B programme comes from 'LC Time Program' (the name says 5-35 % in 42 min)."""
+    from lcd_reader import LCDFile
+    with LCDFile(os.path.join(NEOS, 'NeoBn_Neutralizada_5-35-42min3.lcd')) as f:
+        g = f.method_gradient()
+    assert g['flow'] == 1.0 and (42.0, 35.0) in g['points'] and g['points'][0] == (0.0, 5.0) and (50.0, 95.0) in g['points']

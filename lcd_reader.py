@@ -113,7 +113,7 @@ class LCDFile:
         little-endian float32 hex strings; programme lines with code 5 set the B concentration, linear between lines."""
         path = 'GUMM_Information/ShimadzuLC.1/GUC.1.METHOD'
         if not self.ole.exists(path):
-            return None
+            return self._binary_gradient()
         txt = self._read(path).decode('utf-16le', 'ignore')
         f32 = lambda h: struct.unpack('<f', bytes.fromhex(h))[0]
 
@@ -133,6 +133,37 @@ class LCDFile:
         if pts[0][0] > 0:
             pts.insert(0, (0.0, pts[0][1]))                     # the pump holds the first value from the start
         return dict(points=pts, flow=param('LPGE$tflow'), temperature=param('OVEN$ovent'))
+
+    def _binary_gradient(self):
+        """The programme of files without the XML method (older LabSolutions / systems with an SCL controller and a
+        fraction collector): stream 'LC Instrument Parameters/LC Time Program' = int32 count, then 13-byte lines:
+        int32 time (ms), uint8 command (5 = Pump B Conc., 97 = Stop), float32 value, 4 bytes. The flow is the first
+        float32 of 'LC Instrument Parameters/Pump'."""
+        p = 'LC Instrument Parameters/LC Time Program'
+        if not self.ole.exists(p):
+            return None
+        b = self._read(p)
+        if len(b) < 4:
+            return None
+        n = struct.unpack_from('<i', b, 0)[0]
+        pts = []
+        for k in range(max(0, min(n, (len(b) - 4) // 13))):
+            ms, cmd, val = struct.unpack_from('<iBf', b, 4 + 13 * k)
+            if cmd == 5 and 0 <= ms and -1 <= val <= 101:
+                pts.append((round(ms / 60000.0, 4), round(float(val), 3)))
+        if not pts:
+            return None
+        pts.sort(key=lambda q: q[0])
+        if pts[0][0] > 0:
+            pts.insert(0, (0.0, pts[0][1]))
+        flow = None
+        q = 'LC Instrument Parameters/Pump'
+        if self.ole.exists(q):
+            pb = self._read(q)
+            if len(pb) >= 4:
+                f = struct.unpack_from('<f', pb, 0)[0]
+                flow = round(float(f), 4) if 0 < f <= 100 else None
+        return dict(points=pts, flow=flow, temperature=None)
 
     # ----------------------------------------------------------------------- fraction collector
     def fractions(self):
