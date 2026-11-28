@@ -56,6 +56,17 @@ Pythia, the method advisor (method_advisor.py, advisor_core.py)
   the control bar next to the buttons; both can be turned off or restyled (colour, width, style, decimals).
   Settings are part of the style (Save style keeps them); saved figures include the overlay.
 
+Fraction collector (viewer, tab "Fractions", shown for runs that collected fractions)
+  Read from the .lcd file (lcd_reader.LCDFile.fractions: stream "Fraction Collection Data/Fraction Report", uint16
+  count at byte 4, from byte 48 one 40-byte record per tube: int32 index, int32 0, int32 start / end in ms;
+  fraction_program: "LC Instrument Parameters/Fraction Collector Program", int32 count + 13-byte lines of int32 ms,
+  int32 command 4 = start / 5 = stop, int32, 1 byte).
+  Drawn as a strip of numbered tubes along the bottom of the PDA (and MS) chromatograms with faint bands over the plot;
+  numbers show where the tube is wide enough (zoom in). Colour, band opacity, strip height, shift (min, e.g. a
+  detector-to-collector delay), first tube number. The tab lists every tube (start, end, duration, volume when the flow
+  is known, peak apexes inside) and the collector programme; "Copy the fraction table". The peak table gets a
+  "fraction" column (tubes that took part of each peak) and the chromatogram CSV a "Fraction (tube)" column.
+
 Code from a newer notebook: viewer_core.py is edited directly now, so it is no longer regenerated. The old importer is kept:
   python tools\notebook_import\make_core.py LC_reader_version_N.ipynb new_core.py
   builds the notebook version with the Qt / %B / MS / formats / speed / reference patches into new_core.py; merge the parts
