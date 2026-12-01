@@ -33,7 +33,19 @@ import advisor_core as A
 import datasources
 import theme
 
-ACCENT = '#8C2155'
+ACCENT = '#3D3590'                                       # Pythia's indigo (its icon); gold marks predictions
+INDIGO_FG = dict(light='#3D3590', dark='#A9A2F0')
+GOLD = dict(light='#B07D12', dark='#E3B341')
+
+
+def colors():
+    """(accent, accent as text) of Pythia's window in the current theme."""
+    return ACCENT if not theme.is_dark() else '#5A51B8', INDIGO_FG['dark' if theme.is_dark() else 'light']
+
+
+def gold():
+    """Colour of what the model predicts (suggested method, chosen point), in the current theme."""
+    return GOLD['dark' if theme.is_dark() else 'light']
 COLUMN_PRESETS = {
     'C18 150 x 4.6 mm, 5 um': (150, 4.6, 5.0, 0.65),
     'C18 250 x 4.6 mm, 5 um': (250, 4.6, 5.0, 0.65),
@@ -106,7 +118,7 @@ ADDITIVES = ['0.1% formic acid', '0.1% acetic acid', '10 mM ammonium formate', '
 class AdvisorWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
-        theme.register_window(self)
+        theme.register_window(self, colors)
         self.setWindowTitle('Pythia - method advisor')
         ico = theme.resource('pythia.ico')                   # also when opened from Diakris (same process)
         if ico:
@@ -807,7 +819,7 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             if abs(pb.phi_top - m['phif']) < 0.03:
                 ax.plot(pb.tg, 100 * pb.phi0, 'o', mfc='none', mec=theme.T['fig_fg'], ms=8, label='run 1')
             if self.opt is not None and len(self.opt['program'].t) == 2:
-                ax.plot(self.opt['program'].tend, 100 * self.opt['program'].phi0, '*', color=theme.T['accent_fg'], ms=11, label='chosen')
+                ax.plot(self.opt['program'].tend, 100 * self.opt['program'].phi0, '*', color=gold(), ms=11, label='chosen')
             ax.set_xlabel('gradient time (min)', fontsize=8); ax.set_ylabel('start %B', fontsize=8); ax.tick_params(labelsize=7)
             ax.set_title(f"to {100 * m['phif']:.0f}% B at {m['flow']:g} mL/min, {m['T']:g} degC; line: Rs {g.rs_target:g}; "
                          f"hatched: last peak after {g.max_runtime:g} min", fontsize=8)
@@ -956,9 +968,9 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             ps = sorted(r.peaks, key=lambda p: p['rt'])
             for p in ps:
                 ok = p.get('use', True)
-                ax.plot(p['rt'], np.interp(p['rt'], r.t, r.y), 'v', color=theme.T['accent_fg'] if ok else theme.T['disabled'], ms=5)
+                ax.plot(p['rt'], np.interp(p['rt'], r.t, r.y), 'v', color=colors()[1] if ok else theme.T['disabled'], ms=5)
                 if ok: ax.annotate(f"{p['rt']:.2f}", (p['rt'], np.interp(p['rt'], r.t, r.y)), xytext=(0, 5), textcoords='offset points',
-                                   ha='center', fontsize=7, color=theme.T['accent_fg'])
+                                   ha='center', fontsize=7, color=colors()[1])
             ax.margins(y=0.15); ax.set_xlim(r.t[0], r.t[-1]); ax.set_ylabel('signal'); ax.set_xlabel('time (min)')
             ax.set_title(f'{r.name}: observed, with the gradient entered for this run (dashed, %B at the column inlet)', fontsize=9)
             gb = ax.twinx(); sy = self.system(); tD = sy.dwell_volume / r.flow
@@ -991,12 +1003,12 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             if self.opt:
                 po = self.opt['pred']; x2, y2 = trace(po, self.opt['flow'])
                 ymax = max(ymax, y2.max())
-                ax2.fill_between(x2, y2, color=theme.T['accent_fg'], alpha=0.35, lw=0)
-                ax2.plot(x2, y2, color=theme.T['accent_fg'], lw=1.1, label=f'suggested: Rs min {po["rs_min"]:.2f}, last peak {po["tR"].max():.1f} min')
+                ax2.fill_between(x2, y2, color=gold(), alpha=0.35, lw=0)
+                ax2.plot(x2, y2, color=gold(), lw=1.1, label=f'suggested: Rs min {po["rs_min"]:.2f}, last peak {po["tR"].max():.1f} min')
                 for k, (mu, s_) in enumerate(zip(po['tR'], po['sigma'])):     # which compound is which, on the suggestion
                     h = float(np.interp(mu, x2, y2))
                     ax2.annotate(labels[k], (mu, h), xytext=(0, 3), textcoords='offset points', ha='center', fontsize=7,
-                                 color=theme.T['accent_fg'], fontweight='bold' if k in tg_ else 'normal')
+                                 color=gold(), fontweight='bold' if k in tg_ else 'normal')
                 gb = ax2.twinx(); g = self.opt['program']; tD = po['tD']
                 tt = np.linspace(0, x2[-1], 400); gb.plot(tt, 100 * g(tt - tD), '--', color=theme.T['grad'], lw=1.1)
                 gb.set_ylim(0, 105); gb.set_ylabel('%B (suggested)', color=theme.T['grad'])

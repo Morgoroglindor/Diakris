@@ -178,13 +178,18 @@ def _assets(accent):
     return out
 
 
-def stylesheet(accent=None):
-    """The application stylesheet for the current theme."""
+def stylesheet(accent=None, accent_fg=None):
+    """The application stylesheet for the current theme (accent / accent_fg: a window's own colours, e.g. Pythia's)."""
     from PyQt6.QtGui import QColor
     a = accent or current_accent
     A = _assets(a)
     a_hover, a_dark = QColor(a).lighter(118).name(), QColor(a).darker(115).name()
     t = dict(T, a=a, a_hover=a_hover, a_dark=a_dark, **{f'img_{k}': v for k, v in A.items()})
+    if accent_fg:                                          # a window with its own colours: selection tint and links too
+        base = QColor(T['card']); c = QColor(a); k = 0.32 if T['name'] == 'dark' else 0.12
+        t['sel'] = QColor(round(base.red() + k * (c.red() - base.red())), round(base.green() + k * (c.green() - base.green())),
+                          round(base.blue() + k * (c.blue() - base.blue()))).name()
+        t['accent_fg'] = t['link'] = accent_fg
     return """
 QMainWindow, QDialog {{ background: {window}; }}
 QToolTip {{ background: {tip}; color: {text}; border: 1px solid {border}; padding: 5px 7px; border-radius: 4px; }}
@@ -352,13 +357,25 @@ def apply(app, pref=None, accent=None, notify=True):
         _applying = False
 
 
-def register_window(window):
+def register_window(window, colors=None):
     """Style a top-level window (and everything in it: its menus, drop-down lists and dialogs) with the stylesheet.
     The stylesheet sits on each window, not on the application: replacing an application-wide stylesheet makes Qt
-    re-style every widget several times over (~1.5 s for the viewer), a window's own takes a fraction of that."""
+    re-style every widget several times over (~1.5 s for the viewer), a window's own takes a fraction of that.
+    colors: a function returning (accent, accent_fg) for the current theme when the window has colours of its own
+    (Pythia: indigo, also when it is opened from Diakris); the window then keeps them through theme changes."""
     import weakref
+    window._theme_colors = colors
     _windows.append(weakref.ref(window))
-    window.setStyleSheet(stylesheet())
+    _style_window(window, stylesheet())
+
+
+def _style_window(win, css):
+    own = getattr(win, '_theme_colors', None)
+    if own:
+        a, fg = own()
+        win.setStyleSheet(stylesheet(a, fg)); win.setPalette(palette(a))
+    else:
+        win.setStyleSheet(css)
 
 
 def _restyle_windows():
@@ -368,7 +385,7 @@ def _restyle_windows():
         if win is None:
             _windows.remove(ref); continue
         try:
-            win.setStyleSheet(css)
+            _style_window(win, css)
         except RuntimeError:                               # deleted on the Qt side
             _windows.remove(ref)
 
