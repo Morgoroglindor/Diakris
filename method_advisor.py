@@ -108,6 +108,9 @@ class AdvisorWindow(QtWidgets.QMainWindow):
         super().__init__()
         theme.register_window(self)
         self.setWindowTitle('Pythia - method advisor')
+        ico = theme.resource('pythia.ico')                   # also when opened from Diakris (same process)
+        if ico:
+            self.setWindowIcon(QtGui.QIcon(ico))
         if not theme.restore_geometry(self, 'advisor'):
             self.resize(1450, 900)
         self.runs, self.cur = [], -1

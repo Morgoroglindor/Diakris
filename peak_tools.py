@@ -127,7 +127,7 @@ def _starts(ts, net, n):
     return sorted(out)
 
 
-def fit_window(t, y, a, b, n=2, shape='gauss', baseline='linear', n_edge=2):
+def fit_window(t, y, a, b, n=2, shape='gauss', baseline='linear', n_edge=2, max_sigma=None):
     """Split what lies between a and b (min) into n Gaussian ('gauss') or EMG ('emg') curves over a straight baseline
     (as integrate_window). Returns (peaks, r2): one peak dict per curve (src 'fit'; ts / ys / base for drawing, area
     from the fitted curve), and the R² of the fit; ([], nan) when it does not converge."""
@@ -144,14 +144,15 @@ def fit_window(t, y, a, b, n=2, shape='gauss', baseline='linear', n_edge=2):
     if net.max() <= 0:
         return [], np.nan
     dt = float(np.median(np.diff(ts))); span = float(ts[-1] - ts[0])
-    s0 = max(span / (5 * n), 2 * dt)
+    smax = min(span, max_sigma) if max_sigma else span      # widest curve allowed (min)
+    s0 = min(max(span / (5 * n), 2 * dt), smax)
     emg = shape == 'emg'; npar = 4 if emg else 3
     p0, lo, hi = [], [], []
     for i in _starts(ts, net, n):
         h = max(float(net[i]), 1e-9)
         p0 += [h * s0 * np.sqrt(2 * np.pi), float(ts[i]), s0] + ([s0 / 2] if emg else [])
         lo += [0.0, float(ts[0]), dt / 2] + ([dt / 10] if emg else [])
-        hi += [np.inf, float(ts[-1]), span] + ([span] if emg else [])
+        hi += [np.inf, float(ts[-1]), max(smax, dt)] + ([span] if emg else [])
     one = _emg if emg else _gauss
 
     def model(x, *p):
@@ -173,3 +174,39 @@ def fit_window(t, y, a, b, n=2, shape='gauss', baseline='linear', n_edge=2):
                         ts=ts, ys=one(ts, *p[k:k + npar]) + base, base=base, src='fit', sign=1))
     out.sort(key=lambda q: q['rt'])
     return out, r2
+
+
+def fit_auto(t, y, a, b, shape='gauss', baseline='linear', n_min=1, n_max=6, min_frac=0.02, good=0.997):
+    """Deconvolution with the number of curves chosen from the data: fits n_min..n_max curves and keeps the fewest that
+    explain the trace as well as its noise allows (R2 >= good, or within twice the noise when the trace is noisy);
+    when none does, the best one. Every curve must hold at least min_frac of the area, and none may be more than
+    1.5 x as wide as the tallest peak (a broad curve under the group is background, not a compound).
+    Returns (peaks, r2, n); ([], nan, 0) when nothing converges."""
+    i0 = int(np.searchsorted(t, min(a, b))); i1 = min(int(np.searchsorted(t, max(a, b))), len(t) - 1)
+    max_sigma, target = None, good
+    if i1 - i0 > 8:
+        ts, ys = t[i0:i1 + 1].astype(float), y[i0:i1 + 1].astype(float)
+        net = ys - np.linspace(ys[0], ys[-1], len(ys))
+        j = int(np.argmax(net))
+        if net[j] > 0:
+            tl, tr = width_at(ts, net, j, 0.5)
+            if tr > tl:
+                max_sigma = 1.5 * (tr - tl) / 2.3548
+        noise = float(np.median(np.abs(np.diff(net, 2)))) / (0.6745 * np.sqrt(6)) if len(net) > 4 else 0.0
+        sst = float(np.sum((net - net.mean()) ** 2))
+        if sst > 0:
+            target = min(good, 1.0 - 2.0 * len(net) * noise ** 2 / sst)
+    fits = []
+    for n in range(max(1, n_min), max(n_min, n_max) + 1):
+        comps, r2 = fit_window(t, y, a, b, n, shape, baseline=baseline, max_sigma=max_sigma)
+        if not comps or r2 != r2:
+            continue
+        tot = sum(abs(q['area_min']) for q in comps) or 1.0
+        if min(abs(q['area_min']) for q in comps) / tot < min_frac:
+            continue
+        fits.append((comps, r2, n))
+        if r2 >= target:
+            return comps, r2, n
+    if not fits:
+        return [], np.nan, 0
+    return max(fits, key=lambda f: f[1])

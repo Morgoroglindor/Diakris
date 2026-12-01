@@ -54,10 +54,10 @@ Source: "dist\Diakris\*"; DestDir: "{app}"; Flags: recursesubdirs createallsubdi
 Source: "README.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{autoprograms}\Diakris"; Filename: "{app}\{#AppExe}"
-Name: "{autoprograms}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"
-Name: "{autodesktop}\Diakris"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
-Name: "{autodesktop}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"; Tasks: advisoricon
+Name: "{autoprograms}\Diakris"; Filename: "{app}\{#AppExe}"; AppUserModelID: "Diakris.Diakris"
+Name: "{autoprograms}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"; IconFilename: "{app}\_internal\pythia.ico"; AppUserModelID: "Diakris.Pythia"
+Name: "{autodesktop}\Diakris"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon; AppUserModelID: "Diakris.Diakris"
+Name: "{autodesktop}\Pythia"; Filename: "{app}\{#AppExe}"; Parameters: "--advisor"; IconFilename: "{app}\_internal\pythia.ico"; AppUserModelID: "Diakris.Pythia"; Tasks: advisoricon
 
 [Registry]
 ; the former name's file-type entry

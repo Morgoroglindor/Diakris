@@ -435,9 +435,16 @@ def make_app(argv, name, accent=None):
                 0, lambda: current_pref == 'system' and apply(app, 'system')))
     except AttributeError:                                 # Qt before 6.5: no system scheme to follow
         pass
-    ico = resource('diakris.ico')
+    pythia = name.lower().startswith('pythia')
+    ico = resource('pythia.ico' if pythia else 'diakris.ico')
     if ico:
         app.setWindowIcon(QtGui.QIcon(ico))
+    if sys.platform == 'win32':                            # its own taskbar button and icon (matches the shortcuts)
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('Diakris.Pythia' if pythia else 'Diakris.Diakris')
+        except Exception:
+            pass
     return app
 
 

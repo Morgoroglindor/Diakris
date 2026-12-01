@@ -185,8 +185,16 @@ Peak table extras, names, library, formula, splitting, sessions, report (viewer)
   Without PDA spectra the TIC peaks are matched by RT and m/z only.
   MS tab, Formula: m/z of the chosen adduct, measured m/z (ppm on high-resolution data), Add its EIC, isotope pattern (one line
   per nominal mass) as red markers scaled to the measured ion; not drawn when the ion is under 1 % of the spectrum.
-  Manual windows tab, Split overlapping peaks: the window is fitted with n Gaussian or EMG curves over a straight baseline on
-  every channel and MS trace; the curves replace the automatic peaks inside (src "fit"), area from the fitted curve.
+  Deconvolution (Manual windows tab, or right-click a peak > "Deconvolve the overlapping peaks here"): the window is fitted
+  with Gaussian or EMG curves over a straight baseline on every channel and MS trace; the curves replace the automatic
+  peaks inside (src "fit"), area from the fitted curve. "Find the number of curves" (peak_tools.fit_auto) tries n_min..6
+  and keeps the fewest that reach R2 0.997 (or twice the noise of a noisy trace); every curve holds >= 2 % of the area
+  and none is wider than 1.5 x the tallest peak. Right-click takes the peaks that merge with the clicked one (valley above
+  40 % of the smaller peak); right-click a fitted curve to undo it. A fixed number of curves is still available.
+
+Icons: diakris.ico (two peaks split by a dashed cut) and pythia.ico (overlapped peaks -> resolved peaks in gold), written
+  by tools\make_icons.py with each size drawn on its own. Pythia has its own taskbar button and shortcut icon
+  (AppUserModelID Diakris.Pythia); the toolbar's Pythia glyph is drawn in icons.py.
   File > Save session (.lcvs, JSON): data path, all settings, manual windows, splits, names, pins, view, cursors; Open session
   (also by drag and drop or on the command line) looks next to the session file, then asks, if the data moved.
   File > PDF report (Ctrl+P): chromatograms as Save figures draws them, the peak table, and per peak number the UV-vis spectrum

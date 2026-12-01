@@ -17,7 +17,7 @@ from PyQt6 import QtCore
 import qtwidgets as w
 import theme
 import formula, library
-from peak_tools import peak_metrics, peak_purity, clean_apex, fit_window, PURITY_FLAG, PURITY_MIN_SN
+from peak_tools import peak_metrics, peak_purity, clean_apex, fit_window, fit_auto, PURITY_FLAG, PURITY_MIN_SN
 from matplotlib.figure import Figure
 from matplotlib.collections import PolyCollection, LineCollection
 from matplotlib.backends.backend_agg import FigureCanvasAgg
@@ -750,7 +750,7 @@ class PDAApp:
                 'fb_keep', 'fb_sort', 'sv_fmt', 'sv_dpi', 'sv_transp', 'sv_cursor', 'sv_dir',
                 'ex_chrom', 'ex_spec', 'ex_mss', 'ex_msc', 'ex_peaks', 'ex_mode', 'ex_range', 'ex_raw', 'ex_pins', 'ex_fmt',
                 'ms_under', 'lab_where', 'lab_text', 'lab_min', 'lab_max', 'lab_match', 'lab_tol', 'lab_lift', 'ms_k', 'ms_floor',
-                'lib_auto', 'lib_rt', 'lib_sim', 'lib_mz', 'fit_n', 'fit_shape', 'fm_txt', 'fm_add', 'fm_iso')
+                'lib_auto', 'lib_rt', 'lib_sim', 'lib_mz', 'fit_n', 'fit_auto', 'fit_shape', 'fm_txt', 'fm_add', 'fm_iso')
 
     def __init__(self, ds, dpi=100, shell=None, settings=None):
         """Viewer for the Dataset `ds`. `shell` is the output container shared by successive files; `settings`
@@ -836,11 +836,12 @@ class PDAApp:
         self.manual_info = w.HTML()
         # ---- splitting overlapping peaks (the manual window is split into fitted curves)
         self.fit_n = w.BoundedIntText(value=2, min=1, max=8, layout=px(150), **D('Split into', 75))
+        self.fit_auto = w.Checkbox(True, description='Find the number of curves', indent=False, layout=px(210))
         self.fit_shape = w.Dropdown(options=[('Gaussian curves', 'gauss'), ('EMG curves (tailing)', 'emg')], value='gauss',
                                     layout=px(190))
-        self.btn_fit = w.Button(description='Split peaks in this window', layout=px(200))
-        self.btn_fit_undo = w.Button(description='Undo last split', layout=px(125))
-        self.btn_fit_clr = w.Button(description='Clear splits', layout=px(100))
+        self.btn_fit = w.Button(description='Deconvolve this window', layout=px(200))
+        self.btn_fit_undo = w.Button(description='Undo last', layout=px(100))
+        self.btn_fit_clr = w.Button(description='Clear all', layout=px(90))
         self.fit_info = w.HTML()
         # ---- peak names and the compound library
         self.nm_info = w.HTML()
@@ -1162,10 +1163,15 @@ class PDAApp:
                       row(self.btn_add, self.btn_undo, self.btn_clr), self.manual_info,
                       note('Manual windows are integrated on every channel and on the MS traces. '
                            'The pending window is shaded on the chromatogram while this tab is open.'),
-                      w.HTML("<div class='pda-sub'>Split overlapping peaks</div>"),
-                      row(self.fit_n, self.fit_shape, self.btn_fit, self.btn_fit_undo, self.btn_fit_clr), self.fit_info,
-                      note('The same window is fitted with that many curves on every channel and MS trace; the curves '
-                           'replace the automatic peaks inside it, each with its own area. EMG curves suit tailing peaks.'))
+                      w.HTML("<div class='pda-sub'>Deconvolution of overlapping peaks</div>"),
+                      row(self.fit_auto, self.fit_n, self.fit_shape),
+                      row(self.btn_fit, self.btn_fit_undo, self.btn_fit_clr), self.fit_info,
+                      note('The window is fitted with a sum of curves on every channel and MS trace; the curves replace the '
+                           'automatic peaks inside it, each with its own area, height and width. <i>Find the number of '
+                           'curves</i> tries 1 to 6 (at least as many as the peaks found there) and keeps the number the '
+                           'data support best (BIC); every curve must hold at least 1 % of the area. EMG curves suit '
+                           'tailing peaks. Quicker: right-click a peak on the chromatogram and choose '
+                           '<i>Deconvolve the overlapping peaks here</i>.'))
         peaknames = page(row(self.btn_lib_name, self.btn_names_clr, self.lib_auto), self.nm_info,
                          row(self.lib_rt, self.lib_sim, self.lib_mz),
                          w.HTML("<div class='pda-sub'>Compound library</div>"), self.lib_list, row(self.btn_lib_del), self.lib_info,
@@ -3258,6 +3264,12 @@ class PDAApp:
             ms = k == 'msc'; nm = self.name_of(q, ms)
             acts[m.addAction(f"Name the peak at {q['rt']:.2f} min…" if not nm else f"Rename “{nm}”…")] = \
                 lambda: self._ask_name(q, ms)
+            fit = self._fit_of(q, ms)
+            if fit is not None:
+                acts[m.addAction(f"Undo the deconvolution {fit['win'][0]:.2f}–{fit['win'][1]:.2f} min")] = \
+                    lambda: (self.fits.remove(fit), self.refresh())
+            else:
+                acts[m.addAction('Deconvolve the overlapping peaks here')] = lambda: self.deconvolve_at(q, ms)
             if nm:
                 acts[m.addAction(f'Remove the name “{nm}”')] = lambda: self.set_name(self._uv_time(q, ms), '')
                 acts[m.addAction(f'Add “{nm}” to the compound library')] = lambda: self.add_to_library(q, ms)
@@ -3518,18 +3530,62 @@ class PDAApp:
         self.table_box.value = self.table_html()
 
     # ---- peaks: fitted windows, names, the compound library, the formula on the mass spectrum, sessions, the report
-    def add_fit(self):
-        a, b = self.mwin.value
+    def add_fit(self, win=None, n=None, n_min=1):
+        a, b = win or self.mwin.value
         if b > a:
-            self.fits.append(dict(win=(float(a), float(b)), n=int(self.fit_n.value), shape=self.fit_shape.value))
+            n = n if n is not None else ('auto' if self.fit_auto.value else int(self.fit_n.value))
+            self.fits.append(dict(win=(float(a), float(b)), n=n, shape=self.fit_shape.value, n_min=int(n_min)))
             self.refresh()
+
+    def _cluster(self, q, ms=False):
+        """The window of the group of touching peaks around peak q on its own trace (start of the first, end of the last)."""
+        rs = self.ms_res if ms else self.res
+        r = next((r for r in rs if r['label'] == q.get('ch')), None)
+        pk = sorted((p for p in (r['peaks'] if r else [q]) if p.get('sign', 1) > 0 and p.get('src') != 'fit'),
+                    key=lambda p: p['rt'])                   # curves of an earlier deconvolution stay as they are
+        if q not in pk:
+            pk = sorted(pk + [q], key=lambda p: p['rt'])
+        tol = 3 * self.dt
+        tt = r.get('t', self.ds.t) if r else self.ds.t
+        yy = r['y'] if r else None
+
+        def merged(p1, p2):                                  # touching, and the valley between stays above 40 %
+            if p2['start'] > p1['end'] + tol:
+                return False
+            if yy is None:
+                return True
+            v = float(np.interp(0.5 * (p1['end'] + p2['start']), tt, yy))
+            return v > 0.4 * min(abs(p1['height']), abs(p2['height']))
+        i = next(k for k, p in enumerate(pk) if p is q)
+        lo = hi = i
+        while lo > 0 and merged(pk[lo - 1], pk[lo]):
+            lo -= 1
+        while hi < len(pk) - 1 and merged(pk[hi], pk[hi + 1]):
+            hi += 1
+        return float(pk[lo]['start']), float(pk[hi]['end']), hi - lo + 1
+
+    def deconvolve_at(self, q, ms=False):
+        """Fit the overlapping group around peak q (right-click menu): the number of curves is found from the data."""
+        a, b, n = self._cluster(q, ms)
+        if ms and self.ms_ok:                                # the windows are kept on the PDA time axis
+            a, b = a - self.ms_delay.value, b - self.ms_delay.value
+        self.add_fit((a, b), 'auto', n_min=n)
+
+    def _fit_of(self, q, ms=False):
+        t = self._uv_time(q, ms)
+        return next((f for f in reversed(self.fits) if f['win'][0] <= t <= f['win'][1]), None)
 
     def _apply_fits(self, t, r):
         """Replace the automatic peaks of trace r inside each split window by the fitted curves."""
         for f in self.fits:
             a, b = f['win']
-            comps, r2 = fit_window(t, r['y'], a, b, f['n'], f['shape'], baseline=self.base.value)
+            if f['n'] == 'auto':
+                comps, r2, used = fit_auto(t, r['y'], a, b, f['shape'], baseline=self.base.value,
+                                           n_min=f.get('n_min', 1), n_max=max(6, f.get('n_min', 1) + 2))
+            else:
+                comps, r2 = fit_window(t, r['y'], a, b, f['n'], f['shape'], baseline=self.base.value); used = f['n']
             f.setdefault('r2', {})[r['label']] = r2
+            f.setdefault('used', {})[r['label']] = used
             for q in comps:
                 q['ch'] = r['label']
             if comps:
@@ -3542,7 +3598,9 @@ class PDAApp:
         out = []
         for f in self.fits:
             r2 = [v for v in f.get('r2', {}).values() if v == v]
-            out.append(f"{f['win'][0]:.2f}–{f['win'][1]:.2f} min: {f['n']} {'EMG' if f['shape'] == 'emg' else 'Gaussian'} "
+            used = sorted({v for v in f.get('used', {}).values() if v})
+            nn = (('/'.join(map(str, used)) if used else '?') + ' (found)') if f['n'] == 'auto' else str(f['n'])
+            out.append(f"{f['win'][0]:.2f}–{f['win'][1]:.2f} min: {nn} {'EMG' if f['shape'] == 'emg' else 'Gaussian'} "
                        f"curve(s)" + (f", R² {min(r2):.4f}" + ('' if len(r2) == 1 else f'–{max(r2):.4f}') if r2
                                       else ', did not converge'))
         return "<div class='pda-lines'>" + '<br>'.join(html.escape(s) for s in out) + '</div>'
@@ -3751,7 +3809,7 @@ class PDAApp:
             return o
         s = dict(format='diakris-session', version=1, data=os.path.abspath(self.ds.source.path),
                  saved=time.strftime('%Y-%m-%d %H:%M'), settings=self.settings(), manual=[list(m) for m in self.manual],
-                 names=self.names, fits=[dict(win=list(f['win']), n=f['n'], shape=f['shape']) for f in self.fits],
+                 names=self.names, fits=[dict(win=list(f['win']), n=f['n'], shape=f['shape'], n_min=f.get('n_min', 1)) for f in self.fits],
                  pins=list(self.pins), view=list(self.view.value), tsel=self.tsel.value)
         if self.ms_ok:
             s['ms_t'] = self.ms_t.value
@@ -3761,7 +3819,8 @@ class PDAApp:
         """Put back what session() saved (the settings went in when the viewer was made)."""
         self.manual = [tuple(m) for m in s.get('manual', [])]
         self.names = [dict(n) for n in s.get('names', [])]
-        self.fits = [dict(win=tuple(f['win']), n=int(f['n']), shape=f['shape']) for f in s.get('fits', [])]
+        self.fits = [dict(win=tuple(f['win']), n=f['n'] if f['n'] == 'auto' else int(f['n']), shape=f['shape'],
+                          n_min=int(f.get('n_min', 1))) for f in s.get('fits', [])]
         self.pins = [float(p) for p in s.get('pins', [])]
         self.refresh()
         if s.get('view'):

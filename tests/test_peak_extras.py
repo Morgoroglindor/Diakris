@@ -153,7 +153,7 @@ def test_session_round_trip_and_report(run, tmp_path):
     import viewer_core as core
     v = run
     q = min(v.rows, key=lambda q: abs(q['rt'] - 2.0)); v.set_name(q['rt'], 'NeoBn')
-    v.manual.append((7.0, 8.0)); v.mwin.value = (4.6, 5.6); v.add_fit(); v.set_view(1.0, 6.0)
+    v.manual.append((7.0, 8.0)); v.mwin.value = (4.6, 5.6); v.fit_auto.value = False; v.add_fit(); v.set_view(1.0, 6.0)
     p = str(tmp_path / 's.lcvs'); v.save_session(p)
     with open(p, encoding='utf-8') as fh:
         s = json.load(fh)

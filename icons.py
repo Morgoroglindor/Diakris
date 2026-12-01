@@ -54,10 +54,11 @@ def _figure(p):                                            # a picture: frame, h
     p.drawEllipse(QPointF(11.8, 6.6), 1.2, 1.2)
 
 
-def _advisor(p):                                           # an Erlenmeyer flask
-    p.drawLine(QPointF(6.5, 2.5), QPointF(11.5, 2.5))
-    p.drawPath(_path((7.5, 2.5), (7.5, 7.2), (3.2, 14.2), (3.6, 15.3), (14.4, 15.3), (14.8, 14.2), (10.5, 7.2), (10.5, 2.5)))
-    p.drawLine(QPointF(5.2, 11.4), QPointF(12.8, 11.4))
+def _advisor(p):                                           # Pythia: overlapped peaks -> the same peaks resolved
+    p.drawPath(_path((1.5, 15), (3.2, 15), (4.6, 7.5), (5.6, 9.6), (6.6, 9), (7.8, 15)))
+    p.drawPath(_path((9.8, 15), (11.2, 15), (12.2, 7), (13.2, 15), (14.2, 10), (15.2, 15), (16.5, 15)))
+    p.drawLine(QPointF(6, 3.2), QPointF(12, 3.2))
+    p.drawPath(_path((10.4, 1.7), (12, 3.2), (10.4, 4.7)))
 
 
 def _theme(p):                                             # a half-filled circle (light / dark)
