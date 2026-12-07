@@ -5,7 +5,7 @@
 #define AppName "Diakris"
 ; the version comes from version.py (BUILD_INSTALLER.bat passes /DAppVersion=...); this is only the fallback
 #ifndef AppVersion
-#define AppVersion "1.7.0"
+#define AppVersion "1.7.1"
 #endif
 #define AppExe "Diakris.exe"
 
