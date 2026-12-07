@@ -98,6 +98,33 @@ PDA + MS together (viewer, LC-MS files)
   Save figures > "PDA + MS (one figure)" writes the four plots as one figure (PNG / TIFF / JPG, or vector PDF / SVG): the
   same drawing code as on screen (PDAApp.combined_figure), the cursor marking the time of both spectra.
 
+Peak areas and baselines (since 1.7.1; tests/test_area_accuracy.py measures them on traces of known area)
+  - Bounds (pda_tools.auto_peaks): a peak runs out on both sides until the trace is back at its baseline (within the
+    noise, or 0.1 % of the height), not only to 2 sigma / 1 % (which lost about 2 % of the area). The search window for
+    the bases widens for wide peaks.
+  - Merged peaks (valley clearly above the baseline): one straight baseline under the whole group and a vertical drop
+    line at each valley, so the areas add up to the group's area (a separate baseline from valley to valley under each
+    peak lost most of the area: 23 % for two peaks 0.35 min apart). Such peaks carry q['group'].
+  - Manual windows replace the automatic peaks whose apex lies inside them (pda_tools.replace_covered), on the UV
+    channels and the MS traces, so the area % does not count them twice.
+  - asls lambda is per second of data (pda_tools.lam_points: lambda x (points per second)^4): the same setting gives
+    the same baseline at 2 or 10 points/s (it used to follow 1-min peaks at 10 points/s and keep 54 % of their area, and
+    to leave false peaks beside real ones). Old saved settings keep their numbers, which now mean a stiffer baseline at
+    fast sampling. Batch measurement and Pythia use the same scaling.
+  - MS "asls by segments": steps are looked for in the lower envelope of the TIC (running 10th percentile), above
+    4 x the noise, and a rise and fall back to the same level are a peak, not two steps (the flanks of a large peak
+    used to become break points and cut the peak to 6-55 % of its area).
+  - Averaged high-resolution spectra (centroids): lines of the scans within 5 ppm are one ion, at the intensity-weighted
+    m/z (viewer_core.merge_lines); a fixed 0.0001 grid split one ion into ~8 lines. Background subtraction matches
+    within the same 5 ppm. Profile spectra are still averaged on the grid.
+  - Bruker .baf: Baf2Sql writes its index next to the .baf it opens, so the run is opened from a folder of Diakris' own
+    (bruker_baf.staged: %LOCALAPPDATA%/Diakris/baf_index, hard link to analysis.baf, copies of analysis.baf_idx / _xtr,
+    calib.bin and the DataAnalysis recalibration Calibrator.ami); the .d folder is never written. Earlier versions left
+    an analysis.sqlite in the .d folders they opened (it can be deleted; DataAnalysis does not need it). Baf2Sql exists
+    for Windows and Linux (tools/fetch_baf2sql.py fetches the right one), not macOS: there the converter route is used
+    and the error says why. The mass spectrum export says what the spectra are: line spectra, profile maxima (scans
+    without a line spectrum) or profile, and that lines within 5 ppm were averaged.
+
 MS baseline and mouse zoom (viewer)
   Tab MS: MS baseline = none / asls / asls by segments (default). By segments the baseline is fitted separately between
   break points, so it follows steps like the TIC jump when the %B is high; breaks are detected automatically

@@ -80,7 +80,7 @@ def detect_peaks(t, y, k=8.0, min_frac=0.01, min_width_s=3.0, smooth_n=5, t_rang
     `min_frac` x tallest peak set the prominence threshold."""
     t = np.asarray(t, float); y = np.asarray(y, float)
     if baseline and correct_baseline is not None:
-        y, _ = correct_baseline(y, 'asls', 1e7, 1e-3, 'positive')
+        y, _ = correct_baseline(y, 'asls', 1e7, 1e-3, 'positive', t=t)
     sig = noise_sigma(y)
     thr = max(k * sig, min_frac * float(np.max(np.abs(y))))
     pk = auto_peaks(t, y, thr, min_width_s=min_width_s, smooth_n=smooth_n, t_range=t_range, baseline='linear')

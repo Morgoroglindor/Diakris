@@ -43,7 +43,7 @@ def measure(path, target, window=None, fixed=False):
         t = np.asarray(t, float); y = np.asarray(y, float)
         if len(y) < 8:
             raise ValueError('too few points')
-        y = correct_baseline(y, 'asls', 1e7, 1e-3)[0]
+        y = correct_baseline(y, 'asls', 1e7, 1e-3, t=t)[0]        # lambda per second: same baseline at any rate
         if fixed and window:
             q = integrate_window(t, y, window[0], window[1])
         else:

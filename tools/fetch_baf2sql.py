@@ -14,6 +14,8 @@ COMMIT = 'b9fdcca8e78693245af304a8561f5abf8e18e95c'
 BASE = f'https://raw.githubusercontent.com/gtluu/pyBaf2Sql/{COMMIT}/'
 FILES = {'Baf2Sql/baf2sql_c.dll': 'e916692e005e295ada0dc751064bc100216082e9fe6fa5c6c32e24986c161f73',
          'README.txt': None, 'THIRD-PARTY-LICENSE-README.txt': None, 'LICENSE': None}
+if sys.platform.startswith('linux'):                    # Bruker's Linux build (no macOS build exists); pinned by the commit
+    FILES = {'Baf2Sql/libbaf2sql_c.so': None, 'README.txt': None, 'THIRD-PARTY-LICENSE-README.txt': None, 'LICENSE': None}
 OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'vendor', 'baf2sql')
 
 

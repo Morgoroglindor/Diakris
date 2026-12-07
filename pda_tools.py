@@ -45,13 +45,23 @@ def integrate_window(t, y, t0, t1, baseline='linear', n_edge=2):
     Returns a dict (area in mAU*min and mAU*s, height above baseline, apex time, FWHM in s)."""
     i0 = int(np.searchsorted(t, min(t0, t1))); i1 = int(np.searchsorted(t, max(t0, t1)))
     i1 = min(max(i1, i0 + 2), len(t) - 1); i0 = max(min(i0, i1 - 2), 0)
-    ts, ys = t[i0:i1 + 1], y[i0:i1 + 1]
     if baseline == 'zero':
-        base = np.zeros_like(ys)
+        base = np.zeros(i1 - i0 + 1)
     else:
-        e = max(int(n_edge), 0)
-        y0 = y[max(i0 - e, 0):i0 + e + 1].mean(); y1 = y[max(i1 - e, 0):i1 + e + 1].mean()
-        base = np.linspace(y0, y1, len(ys))
+        y0, y1 = _edge(y, i0, n_edge), _edge(y, i1, n_edge)
+        base = np.linspace(y0, y1, i1 - i0 + 1)
+    return _measure(t, y, i0, i1, base)
+
+
+def _edge(y, i, n_edge=2):
+    """Mean of y over i +/- n_edge points: the end of a straight baseline, less sensitive to noise than one point."""
+    e = max(int(n_edge), 0)
+    return float(y[max(i - e, 0):i + e + 1].mean())
+
+
+def _measure(t, y, i0, i1, base):
+    """The peak between points i0 and i1 above `base` (an array over those points)."""
+    ts, ys = t[i0:i1 + 1], y[i0:i1 + 1]
     net = ys - base
     k = int(np.argmax(net)); h = float(net[k])
     area = float(_trapz(net, ts))
@@ -70,30 +80,79 @@ def integrate_window(t, y, t0, t1, baseline='linear', n_edge=2):
 
 
 def auto_peaks(t, y, prominence, min_width_s=3.0, smooth_n=5, t_range=None, baseline='linear', wlen_s=240):
-    """Detect peaks and integrate each one. Bounds: valley to the neighbouring peak (or the prominence base on
-    the outer side), then trimmed to where the peak rises more than ~2 sigma above its baseline.
-    Returns a list of integrate_window() dicts."""
+    """Detect peaks and integrate each one. Returns a list of integrate_window()-style dicts.
+
+    Bounds: each peak runs out on both sides until the trace is back at its baseline (within the noise, or 0.1 % of
+    the height), never past the valley to a neighbouring peak. Peaks that merge (the valley between them stays clearly
+    above the baseline) are integrated as a group: one straight baseline under the whole group, from where it leaves
+    the baseline to where it returns, and a vertical drop line at each valley, so the areas of the group add up to the
+    area of the whole group (a separate baseline under each peak, from valley to valley, would cut away the part under
+    the valleys)."""
     dt = float(np.median(np.diff(t))) * 60              # seconds per sample
     ys = smooth(y, smooth_n); sig = noise_sigma(y)
     lo, hi = (t[0], t[-1]) if t_range is None else t_range
-    p, props = find_peaks(ys, prominence=prominence, width=max(min_width_s / dt, 1), wlen=int(wlen_s / dt) | 1)
+    wl = int(wlen_s / dt) | 1
+    p, props = find_peaks(ys, prominence=prominence, width=max(min_width_s / dt, 1), wlen=wl)
+    if len(p) and 10 * float(np.max(props['widths'])) > wl:     # wide peaks: look for their bases further out
+        wl = int(10 * float(np.max(props['widths']))) | 1
+        p, props = find_peaks(ys, prominence=prominence, width=max(min_width_s / dt, 1), wlen=wl)
+    n = len(p)
+    if not n:
+        return []
+    L = [int(v) for v in props['left_bases']]; R = [int(v) for v in props['right_bases']]
+    val = [None] + [int(p[k - 1]) + int(np.argmin(ys[p[k - 1]:p[k] + 1])) for k in range(1, n)]   # valley before peak k
+    left = [max(L[k], val[k]) if k else L[k] for k in range(n)]
+    right = [min(R[k], val[k + 1]) if k < n - 1 else R[k] for k in range(n)]
+    left = [l if l < int(p[k]) else max(int(p[k]) - 1, 0) for k, l in enumerate(left)]
+    right = [r if r > int(p[k]) else min(int(p[k]) + 1, len(y) - 1) for k, r in enumerate(right)]
+
+    # groups of merged peaks: the valley to the next peak stays clearly above the baseline under both
+    def lin(a, b, x):
+        return ys[a] + (ys[b] - ys[a]) * (x - a) / max(b - a, 1)
+    groups, cur = [], [0]
+    for k in range(1, n):
+        v = val[k]
+        merged = right[k - 1] == v == left[k]
+        if merged:
+            a, b = left[cur[0]], right[k]
+            hmin = min(ys[int(p[k - 1])] - lin(a, b, int(p[k - 1])), ys[int(p[k])] - lin(a, b, int(p[k])))
+            merged = ys[v] - lin(a, b, v) > max(3 * sig, 0.02 * hmin)
+        if merged:
+            cur.append(k)
+        else:
+            groups.append(cur); cur = [k]
+    groups.append(cur)
+
+    def run_out(g, side):
+        """From the outer apex of group g outwards to where the trace is back at the baseline (or the group's limit)."""
+        a, b = left[g[0]], right[g[-1]]
+        hmax = max(float(ys[int(p[k])] - lin(a, b, int(p[k]))) for k in g)
+        thr = max(sig, 0.001 * abs(hmax))
+        if side < 0:
+            i = int(p[g[0]])
+            while i > a and ys[i - 1] - lin(a, b, i - 1) > thr: i -= 1
+            return max(i - 2, a)
+        i = int(p[g[-1]])
+        while i < b and ys[i + 1] - lin(a, b, i + 1) > thr: i += 1
+        return min(i + 2, b)
+
     out = []
-    for k, i in enumerate(p):
-        if not (lo <= t[i] <= hi):
-            continue
-        l, r = int(props['left_bases'][k]), int(props['right_bases'][k])
-        if k > 0:
-            l = max(l, int(p[k - 1]) + int(np.argmin(ys[p[k - 1]:i + 1])))
-        if k < len(p) - 1:
-            r = min(r, i + int(np.argmin(ys[i:p[k + 1] + 1])))
-        net = ys[l:r + 1] - np.linspace(ys[l], ys[r], r - l + 1)
-        h = net[i - l]; thr = max(2 * sig, 0.01 * h)
-        a = i - l
-        while a > 0 and net[a - 1] > thr: a -= 1
-        b = i - l
-        while b < len(net) - 1 and net[b + 1] > thr: b += 1
-        l2, r2 = l + max(a - 2, 0), l + min(b + 2, len(net) - 1)
-        out.append(integrate_window(t, y, t[l2], t[r2], baseline=baseline))
+    for g in groups:
+        a, b = run_out(g, -1), run_out(g, +1)
+        if baseline == 'zero':
+            line = lambda i0, i1: np.zeros(i1 - i0 + 1)
+        else:
+            ya, yb = _edge(y, a), _edge(y, b)
+            line = lambda i0, i1, a=a, b=b, ya=ya, yb=yb: ya + (yb - ya) * (np.arange(i0, i1 + 1) - a) / max(b - a, 1)
+        for m, k in enumerate(g):
+            i0 = a if m == 0 else val[k]
+            i1 = b if m == len(g) - 1 else val[g[m + 1]]
+            if not (lo <= t[int(p[k])] <= hi) or i1 - i0 < 2:
+                continue
+            q = _measure(t, y, i0, i1, line(i0, i1))
+            if len(g) > 1:
+                q['group'] = (float(t[a]), float(t[b]))           # merged with its neighbours (drop lines)
+            out.append(q)
     return out
 
 
@@ -120,10 +179,26 @@ def clean_spectrum(wl, u, smooth_nm=4.0, mask_lamp=True, grid=1.0):
     return wl, u
 
 
-def asls_baseline(y, lam=1e7, p=1e-3, niter=10):
-    """Asymmetric least squares baseline (Eilers & Boelens). Small p = baseline hugs the lower envelope."""
+LAM_RATE = 1.0                                     # points per second at which lambda is taken as given
+
+
+def lam_points(lam, t=None):
+    """The asls lambda for the sampling of time axis t (min). The second-difference penalty acts on points, so the
+    same lambda would follow a peak 5x more closely at 10 points/s than at 2; lambda is therefore given for 1 point
+    per second and scaled with the 4th power of the sampling rate, so the baseline is equally stiff in time on every
+    instrument. Without t, lambda is used per point (old behaviour)."""
+    if t is None or len(t) < 2:
+        return lam
+    rate = 1.0 / (float(np.median(np.diff(np.asarray(t, float)))) * 60.0)   # points per second
+    return lam * (rate / LAM_RATE) ** 4
+
+
+def asls_baseline(y, lam=1e7, p=1e-3, niter=10, t=None):
+    """Asymmetric least squares baseline (Eilers & Boelens). Small p = baseline hugs the lower envelope.
+    With t (min), lambda is per second of data (lam_points)."""
     from scipy import sparse
     from scipy.sparse.linalg import spsolve
+    lam = lam_points(lam, t)
     y = np.asarray(y, float); n = len(y)
     D = sparse.diags([1.0, -2.0, 1.0], [0, -1, -2], shape=(n, n - 2))
     P = (lam * D.dot(D.T)).tocsc()
@@ -134,18 +209,18 @@ def asls_baseline(y, lam=1e7, p=1e-3, niter=10):
     return z
 
 
-def correct_baseline(y, method='none', lam=1e7, p=1e-3, polarity='positive'):
+def correct_baseline(y, method='none', lam=1e7, p=1e-3, polarity='positive', t=None):
     """Returns (y_corrected, baseline). polarity 'negative' fits the baseline to the upper envelope;
-    'both' uses a plain heavy smooth (p=0.5), which only follows slow drift."""
+    'both' uses a plain heavy smooth (p=0.5), which only follows slow drift. t (min): lambda per second of data."""
     y = np.asarray(y, float)
     if method == 'none':
         return y, np.zeros_like(y)
     if polarity == 'negative':
-        bl = -asls_baseline(-y, lam, p)
+        bl = -asls_baseline(-y, lam, p, t=t)
     elif polarity == 'both':
-        bl = asls_baseline(y, lam, 0.5)
+        bl = asls_baseline(y, lam, 0.5, t=t)
     else:
-        bl = asls_baseline(y, lam, p)
+        bl = asls_baseline(y, lam, p, t=t)
     return y - bl, bl
 
 
@@ -185,7 +260,7 @@ def integrate_channels(t, wl, A, channels, k=8, prom=None, min_width_s=3.0, smoo
         pol = c.get('polarity', polarity)                    # per-channel settings override the defaults
         signs = {'positive': (1,), 'negative': (-1,), 'both': (1, -1)}[pol]
         y, bl = correct_baseline(y_raw, c.get('bl_method', bl_method).lower(), c.get('lam', lam),
-                                 c.get('p_asym', p_asym), pol)
+                                 c.get('p_asym', p_asym), pol, t=t)
         sig = noise_sigma(y)
         thr = prom if prom is not None else k * sig
         peaks = []
@@ -201,6 +276,7 @@ def integrate_channels(t, wl, A, channels, k=8, prom=None, min_width_s=3.0, smoo
                 q = integrate_window(t, sg * y, a, b, baseline=baseline); q['sign'] = 1
                 cands.append(_negate(q) if sg < 0 else q)
             q = max(cands, key=lambda q: abs(q['height'])); q['src'] = 'manual'; peaks.append(q)
+        peaks = replace_covered(peaks)
         for q in peaks:
             q['ch'] = label
         peaks.sort(key=lambda q: q['rt'])
@@ -208,38 +284,73 @@ def integrate_channels(t, wl, A, channels, k=8, prom=None, min_width_s=3.0, smoo
     return res
 
 
+def replace_covered(peaks):
+    """A manual window replaces the automatic peaks whose apex lies inside it (the same signal must not be counted
+    twice in the totals and the area %)."""
+    win = [(min(q['start'], q['end']), max(q['start'], q['end'])) for q in peaks if q.get('src') == 'manual']
+    if not win:
+        return peaks
+    return [q for q in peaks if q.get('src') == 'manual' or not any(a <= q['rt'] <= b for a, b in win)]
+
+
 def find_steps(t, y, win_min=1.5, k=8.0, rel=0.2):
     """Times (min) of sustained level changes (steps) in a trace, e.g. the jump of a TIC when the mobile phase changes.
-    A running median removes peaks narrower than ~win_min/2, so only steps are reported."""
-    from scipy.ndimage import median_filter
+    The steps are looked for in the lower envelope of the trace (a running 10th percentile over 2 x win_min, then a
+    running median), where peaks narrower than about win_min do not show; a rise and a fall that come back to the same
+    level within 2 x win_min are a peak, not two steps, and are dropped."""
+    from scipy.ndimage import median_filter, percentile_filter
     t = np.asarray(t, float); y = np.asarray(y, float)
     if len(y) < 40:
         return []
     dt = float(np.median(np.diff(t))); n = max(int(round(win_min / dt)), 5) | 1
-    m = median_filter(y, size=n, mode='nearest'); h = n // 2 + 1
+    env = percentile_filter(y, 10, size=2 * n + 1, mode='nearest')
+    env = median_filter(env, size=n, mode='nearest'); h = n // 2 + 1
     idx = np.arange(h, len(y) - h)
     if len(idx) < 3:
         return []
-    step = np.abs(m[idx + h] - m[idx - h])
+    step = np.abs(env[idx + h] - env[idx - h])
     mad = 1.4826 * float(np.median(np.abs(step - np.median(step))))
-    rng = float(np.percentile(m, 95) - np.percentile(m, 5))
-    pk, _ = find_peaks(step, height=max(k * mad, rel * rng), distance=n)
-    ym = median_filter(y, size=5, mode='nearest'); d = np.abs(np.diff(ym))
+    rng = float(np.percentile(env, 95) - np.percentile(env, 5))
+    floor = 4 * noise_sigma(y)                           # a flat envelope's own wobble is not a step
+    pk, _ = find_peaks(step, height=max(k * mad, rel * rng, floor, 1e-12), distance=n)
+    ym = median_filter(y, size=5, mode='nearest')
+    found = []
+    for i in pk:
+        c = int(idx[i])
+        before = float(np.median(env[max(c - 2 * n, 0):max(c - h, 1)]))
+        after = float(np.median(env[min(c + h, len(y) - 1):min(c + 2 * n, len(y))]))
+        mid = 0.5 * (before + after)
+        a, b = max(c - 2 * n, 0), min(c + 2 * n, len(y) - 1)       # where the trace itself crosses half-way
+        seg = ym[a:b + 1] - mid
+        cross = np.nonzero(np.sign(seg[:-1]) != np.sign(seg[1:]))[0]
+        if len(cross):
+            want = np.sign(after - before)
+            good = [x for x in cross if np.sign(seg[x + 1] - seg[x]) == want] or list(cross)
+            x = min(good, key=lambda x: abs(a + x - c))
+            pos = min(a + int(x) + 1, len(y) - 1)           # the first point on the new level
+        else:
+            pos = c
+        found.append((float(t[pos]), before, after))
     out = []
-    for i in pk:                                          # refine to the steepest point near the coarse position
-        a, b = max(int(idx[i]) - h, 0), min(int(idx[i]) + h, len(d))
-        out.append(float(t[a + int(np.argmax(d[a:b]))]))
-    return sorted(out)
+    for m, (tt, b0, a0) in enumerate(found):                       # up then down (or down then up) to the same level: a peak
+        if out and out[-1] is not None:
+            pt, pb, pa = out[-1]
+            if tt - pt <= 2 * win_min and np.sign(pa - pb) != np.sign(a0 - b0) and abs(a0 - pb) < 0.25 * abs(pa - pb):
+                out[-1] = None
+                continue
+        out.append((tt, b0, a0))
+    return sorted(x[0] for x in out if x is not None)
 
 
 def segmented_baseline(t, y, breaks, lam=1e5, p=1e-3):
-    """asls baseline fitted separately between the break times (a smooth baseline cannot follow a step)."""
+    """asls baseline fitted separately between the break times (a smooth baseline cannot follow a step).
+    lambda is per second of data (lam_points)."""
     t = np.asarray(t, float); y = np.asarray(y, float)
     edges = [0] + sorted(int(np.searchsorted(t, b)) for b in breaks) + [len(t)]
     bl = np.zeros_like(y)
     for a, b in zip(edges[:-1], edges[1:]):
         if b - a >= 8:
-            bl[a:b] = asls_baseline(y[a:b], lam, p)
+            bl[a:b] = asls_baseline(y[a:b], lam, p, t=t[a:b])
         elif b > a:
             bl[a:b] = float(np.min(y[a:b]))
     return bl
@@ -262,11 +373,19 @@ def ms_background_scans(tm, j, mode='around', gap=0.3, width=0.3, t_range=None):
     return np.flatnonzero(m)
 
 
-def subtract_ms_background(mz, it, mz_bg, it_bg, factor=1.0, clean_pct=0.0, grid=20.0):
+def subtract_ms_background(mz, it, mz_bg, it_bg, factor=1.0, clean_pct=0.0, grid=20.0, ppm=None):
     """Mass spectrum less a background spectrum (both on the same 1/grid m/z grid, e.g. averaged scans); ions that go
-    to or below zero are dropped, then (clean_pct > 0) ions under clean_pct % of the base peak. Returns (mz, it)."""
+    to or below zero are dropped, then (clean_pct > 0) ions under clean_pct % of the base peak. Returns (mz, it).
+    ppm: match each ion to the nearest background line within ppm instead (merged high-resolution centroids)."""
     mz = np.asarray(mz, float); it = np.asarray(it, float).copy()
-    if len(mz) and len(mz_bg):
+    if ppm and len(mz) and len(mz_bg):
+        order = np.argsort(np.asarray(mz_bg, float)); mb = np.asarray(mz_bg, float)[order]; ib = np.asarray(it_bg, float)[order]
+        pos = np.clip(np.searchsorted(mb, mz), 1, max(len(mb) - 1, 1))
+        lo = np.clip(pos - 1, 0, len(mb) - 1); hi = np.clip(pos, 0, len(mb) - 1)
+        near = np.where(np.abs(mb[lo] - mz) <= np.abs(mb[hi] - mz), lo, hi)
+        hit = np.abs(mb[near] - mz) <= ppm * 1e-6 * mz
+        it[hit] -= factor * ib[near[hit]]
+    elif len(mz) and len(mz_bg):
         k, kb = np.round(mz * grid).astype(np.int64), np.round(np.asarray(mz_bg, float) * grid).astype(np.int64)
         order = np.argsort(kb); kb = kb[order]; ib = np.asarray(it_bg, float)[order]
         pos = np.clip(np.searchsorted(kb, k), 0, len(kb) - 1)

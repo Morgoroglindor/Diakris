@@ -24,7 +24,7 @@ from matplotlib.backends.backend_agg import FigureCanvasAgg
 from PIL import Image as PILImage
 from lcd_reader import LCDFile
 from datasources import open_data, is_data_path, kind_of, describe, dir_size, DATA_FILTER, KIND_NAMES
-from pda_tools import group_precursors, ms2_search, annotate_ions, polarity_pairs, adducts_from_text, align_shift, extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline, ms_background_scans, subtract_ms_background
+from pda_tools import group_precursors, ms2_search, annotate_ions, polarity_pairs, adducts_from_text, align_shift, extract_chromatogram, integrate_window, auto_peaks, noise_sigma, integrate_channels, channel_label, clean_spectrum, find_steps, segmented_baseline, correct_baseline, replace_covered, ms_background_scans, subtract_ms_background
 
 # folder of the program (next to the .exe when frozen): where pda_style.json lives
 APP_DIR = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, 'frozen', False) else __file__))
@@ -661,6 +661,26 @@ def nice_ylim(arrays, top=0.05, bottom=0.05):
 _SUP = str.maketrans('-0123456789', '⁻⁰¹²³⁴⁵⁶⁷⁸⁹')
 
 
+MERGE_PPM = 5.0                                 # centroids closer than this (ppm) in an averaged spectrum are one ion
+
+
+def merge_lines(mz, it, ppm=MERGE_PPM, nscans=1):
+    """Average of centroided (line) spectra: lines of several scans closer than `ppm` are the same ion, which moves by
+    about 1 ppm from scan to scan; they become one line at their intensity-weighted m/z, with the summed intensity
+    divided by the number of scans. (A fixed 0.0001 m/z grid would split one ion into several lines.)"""
+    mz = np.asarray(mz, float); it = np.asarray(it, float)
+    if len(mz) == 0:
+        return mz, it
+    o = np.argsort(mz); mz, it = mz[o], it[o]
+    new = np.r_[True, np.diff(mz) > ppm * 1e-6 * mz[1:]]
+    grp = np.cumsum(new) - 1
+    w = np.bincount(grp, weights=it)
+    m = np.bincount(grp, weights=mz * it) / np.where(w > 0, w, 1)
+    plain = np.bincount(grp, weights=mz) / np.bincount(grp)
+    m = np.where(w > 0, m, plain)
+    return m, w / max(int(nscans), 1)
+
+
 def counts_scale(vmax):
     """Scale factor and axis-label suffix, so large counts read as 'x10^n counts' instead of an offset text."""
     p = int(np.floor(np.log10(vmax))) if vmax > 0 else 0
@@ -811,6 +831,8 @@ class PDAApp:
         self.blm = w.Dropdown(options=['none', 'asls'], value='asls', layout=px(255), **D('Baseline'))
         self.lam = w.FloatSlider(value=7, min=3, max=10, step=0.5, continuous_update=False, readout_format='.1f',
                                  layout=px(450), **D('Smoothness (log₁₀ λ)'))
+        self.lam.tooltip = ('Stiffness of the baseline, per second of data: the same value gives the same baseline at '
+                            'any sampling rate. Higher = straighter (follows only slow drift).')
         self.pasym = w.BoundedFloatText(value=0.001, min=1e-5, max=0.5, step=0.001, layout=px(255), **D('Asymmetry p'))
         self.pol = w.Dropdown(options=['positive', 'negative', 'both'], value='positive', layout=px(185), **D('Peaks', 60))
         self.show_bl = w.Checkbox(False, description='Show raw trace and fitted baseline', indent=False, layout=px(260))
@@ -905,6 +927,7 @@ class PDAApp:
             self.ms_p = w.BoundedFloatText(value=0.001, min=1e-5, max=0.5, step=0.001, layout=px(255), **D('Asymmetry p', 100))
             self.ms_lam = w.FloatSlider(value=5.0, min=2, max=9, step=0.5, continuous_update=False, readout_format='.1f',
                                         layout=px(450), **D('Smoothness (log₁₀ λ)', 150))
+            self.ms_lam.tooltip = 'Stiffness of the MS baseline, per second of data (the same at any scan rate).'
             self.ms_breaks = w.Text(value='', placeholder='empty = automatic;  e.g. 46.8, 57.5;  none = no breaks',
                                     continuous_update=False, layout=px(450), **D('Break points (min)', 150))
             self.ms_showbl = w.Checkbox(False, description='Show raw trace and fitted baseline', indent=False, layout=px(260))
@@ -1161,7 +1184,8 @@ class PDAApp:
                            'are shared, so a UV peak and an MS peak within the ± tolerance get the same number.'))
         manual = page(row(self.mwin, self.btn_mwin_view),
                       row(self.btn_add, self.btn_undo, self.btn_clr), self.manual_info,
-                      note('Manual windows are integrated on every channel and on the MS traces. '
+                      note('Manual windows are integrated on every channel and on the MS traces, and replace the automatic '
+                           'peaks whose apex lies inside them (no peak is counted twice in the area %). '
                            'The pending window is shaded on the chromatogram while this tab is open.'),
                       w.HTML("<div class='pda-sub'>Deconvolution of overlapping peaks</div>"),
                       row(self.fit_auto, self.fit_n, self.fit_shape),
@@ -1625,7 +1649,7 @@ class PDAApp:
                 else:
                     y = extract_chromatogram(ds.wl, ds.A, c['center'], c['bw'], c.get('ref'), c.get('ref_bw'))
                     if c['bl_method'] != 'none':
-                        y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'])[0]
+                        y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'], t=ds.t)[0]
                 if len(run['cache']) > 24:
                     run['cache'].clear()
                 run['cache'][key] = y
@@ -3495,6 +3519,7 @@ class PDAApp:
                     q['src'] = 'auto'; peaks.append(q)
             for a, b in self.manual:
                 q = integrate_window(tm, y, a, b, baseline=self.base.value); q['src'] = 'manual'; peaks.append(q)
+            peaks = replace_covered(peaks)                    # a manual window replaces the automatic peaks it covers
             r = dict(label=label, t=tm, y=y, peaks=peaks, y_raw=y_raw, bl=bl, sigma=noise_sigma(y) if len(y) > 5 else 0.0)
             self._apply_fits(tm, r); peaks = r['peaks']
             for q in peaks: q.update(sign=1, ch=label, unit='counts', purity=np.nan)
@@ -4726,8 +4751,9 @@ class PDAApp:
         if not len(k):
             return mz, it, None, 0
         mzb, itb = self.ms_spectrum(sel[k], src)
+        merged = float(getattr(src, 'mz_grid', 20)) > 100 and not (getattr(src, 'has_profile', False) and self.ms_prof.value)
         mz2, it2 = subtract_ms_background(mz, it, mzb, itb, self.ms_bg_f.value, self.ms_bg_clean.value,
-                                          grid=float(getattr(src, 'mz_grid', 20)))
+                                          grid=float(getattr(src, 'mz_grid', 20)), ppm=MERGE_PPM if merged else None)
         return mz2, it2, (mzb, itb * self.ms_bg_f.value), len(k)
 
     def _ms_bg_enable(self):
@@ -4758,6 +4784,8 @@ class PDAApp:
         it = np.concatenate([r[1] for r in rows]).astype(float) if rows else np.zeros(0)
         if len(mz) == 0: return mz, it
         grid = float(getattr(src, 'mz_grid', 20))            # .lcd: m/z is exactly raw uint16 / 20; high resolution: finer
+        if grid > 100 and not prof:                          # centroids: one ion moves by ~1 ppm from scan to scan
+            return merge_lines(mz, it, MERGE_PPM, len(scan_idx))
         g = np.round(mz * grid).astype(np.int64); u, inv = np.unique(g, return_inverse=True)
         return u / grid, np.bincount(inv, weights=it) / len(scan_idx)
 
@@ -5172,8 +5200,27 @@ class PDAApp:
         mz, it, bg, nbg = self.ms_clean(self.ds.source, sel, tm, j, mz, it)
         lab = (f'{tm[j]:.3f} min' + (f', mean of {hi - lo} scans' if hi - lo > 1 else '')
                + (f', less background of {nbg} scans' if bg is not None else ''))
-        return dict(title=f'Mass spectrum, event {self.ev.value + 1}, scan {j + 1}', tag=f'MS_spectrum_{tm[j]:.2f}min',
-                    df=self._frame([('m/z', mz), (f'Intensity at {lab} (counts)', it)]))
+        kind = self.ms_spectrum_kind()
+        return dict(title=f'Mass spectrum, event {self.ev.value + 1}, scan {j + 1}' + (f' ({kind})' if kind else ''),
+                    tag=f'MS_spectrum_{tm[j]:.2f}min',
+                    df=self._frame([('m/z', mz), (f'Intensity at {lab} (counts' + (f'; {kind}' if kind else '') + ')', it)]))
+
+    def ms_spectrum_kind(self, src=None):
+        """What the shown mass spectrum is made of: profile, line spectra or profile maxima (Bruker), or '' when the
+        file does not say."""
+        src = self.ds.source if src is None else src
+        if getattr(src, 'has_profile', False) and self.ms_prof.value:
+            return 'profile spectra'
+        kinds = getattr(src, 'spectrum_kinds', None)
+        e = self.ev.value
+        if kinds and 0 <= e < len(kinds):
+            import bruker_baf
+            txt = bruker_baf.kind_text(*kinds[e])
+        else:
+            return ''
+        if float(getattr(src, 'mz_grid', 20)) > 100:
+            txt += f'; lines within {MERGE_PPM:g} ppm averaged as one ion'
+        return txt
 
     def data_msc(self):
         """TIC and EIC traces of the MS event, in counts."""

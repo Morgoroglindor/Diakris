@@ -320,7 +320,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 skipped.append(run['name']); continue
             y = extract_chromatogram(ds.wl, ds.A, c['center'], c['bw'], c.get('ref'), c.get('ref_bw'))
             if c.get('bl_method', 'none') != 'none':
-                y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'])[0]
+                y = correct_baseline(y, c['bl_method'], c['lam'], c['p_asym'], c['polarity'], t=ds.t)[0]
             runs.append(dict(name=f"{run['name']} {c['center']:.0f} nm", t=ds.t, y=y, **self._advisor_extras(ds)))
         if len(runs) == 1:
             self.statusBar().showMessage('No compared runs are shown (tab Compare runs): only this run was sent.', 8000)

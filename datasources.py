@@ -791,6 +791,9 @@ class ConvertedSource(MzmlSource):
         except ValueError as ex:
             tic = _bruker_tic(path) if kind == 'bruker' else None
             if tic is None:
+                if kind == 'bruker' and os.path.isfile(os.path.join(path, 'analysis.baf')):
+                    import bruker_baf                       # say why the Bruker library route was not taken
+                    raise ValueError(f'{ex} ({bruker_baf.why_unavailable()})') from ex
                 raise
             Source.__init__(self, path)
             self._tic_only = tic; self._pda_raw = None; self._chroms = {}
@@ -830,6 +833,7 @@ class BafSource(Source):
         self.precursor = np.concatenate([np.asarray(p, float) for p in r['precursors']])
         self._profile_at = np.concatenate([np.asarray(p, np.int64) for p in r['profiles']]) if r.get('profiles') else None
         self.has_profile = self._profile_at is not None and bool((self._profile_at >= 0).any())
+        self.spectrum_kinds = list(r.get('kinds') or [])    # per event: (line-spectrum scans, profile-maxima scans)
         p = r['props']
         self.instrument = ' '.join(x for x in (p.get('InstrumentVendor'), p.get('InstrumentName')) if x)
         self.sample = p.get('SampleName', '')
@@ -915,6 +919,7 @@ def open_data(path):
         import bruker_baf                                  # Bruker's own Baf2Sql library, when it is installed
         if bruker_baf.available():
             return BafSource(path)
+        log.info('Bruker .baf without Baf2Sql: %s', bruker_baf.why_unavailable())
     if k == 'bruker':
         import bruker_yep                                  # amaZon / esquire / HCT ion traps: Analysis.yep
         if bruker_yep.is_yep(path):

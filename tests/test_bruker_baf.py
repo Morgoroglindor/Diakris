@@ -36,7 +36,8 @@ def test_high_resolution_spectra_keep_their_decimals(qapp, tmp_path):
     v = core.start(ds); v.ui()
     try:
         mz, _ = v._ms_auto
-        assert list(np.round(mz, 4)) == [432.2799, 432.2801, 433.2833]        # not merged on a 0.05 grid
+        # 4 decimals, not a 0.05 grid; 432.2799 and 432.2801 (0.5 ppm apart) are one ion, at their weighted m/z
+        assert list(np.round(mz, 4)) == [432.2799, 433.2833]
         assert v.eic_tol.value == pytest.approx(0.01)
         v.eic_txt.value = '432.2799'
         assert [r['label'] for r in v.ms_res] == ['TIC', 'm/z 432.2799']
@@ -53,7 +54,10 @@ def test_real_baf_folder(folder):
     with ds.open_data(folder) as src:
         assert type(src).__name__ == 'BafSource' and src.has_ms and len(src.scans) > 10
         t, wl, A = src.pda()
-        assert len(t) == len(src.events[min(src.events)]) and np.all(np.diff(t) >= 0)
+        assert np.all(np.diff(t) >= 0)
+        if not getattr(src, '_uv', None):                                       # with UV data the panel shows the UV traces
+            assert len(t) == len(src.events[min(src.events)])
+        assert getattr(src, 'spectrum_kinds', None) and len(src.spectrum_kinds) == len(src.events)
         mz = np.concatenate([m for m, _i in src.scans[:20] if len(m)])
         assert np.abs(mz - np.round(mz, 1)).max() > 0.01                     # high-resolution m/z values
 
