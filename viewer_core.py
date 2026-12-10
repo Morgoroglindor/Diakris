@@ -635,6 +635,7 @@ def label_peaks(ax, marks, x0, x1, y0, y1, axw, axh, fs=None, fmt='{:.2f}', lift
         if box is None:
             continue
         placed.append(box); pt = d * axh * 72
+        col = readable(col)                                  # light palette colours (olive, cyan) as text: darkened
         ax.annotate(txt, (x, y), ha='center', va='top' if neg else 'bottom', fontsize=fs, color=col,
                     xytext=(0, -pt if neg else pt), textcoords='offset points',
                     arrowprops=dict(arrowstyle='-', lw=0.5, color=col, shrinkA=0, shrinkB=1.5,
@@ -659,6 +660,25 @@ def nice_ylim(arrays, top=0.05, bottom=0.05):
 
 
 _SUP = str.maketrans('-0123456789', '⁻⁰¹²³⁴⁵⁶⁷⁸⁹')
+
+
+def _lum(c):
+    r, g, b = (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4 for v in mcolors.to_rgb(c))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def readable(color, min_ratio=3.0):
+    """`color` moved towards the text colour until it has a contrast ratio of at least min_ratio (WCAG, large text /
+    graphics) against the plot background: peak labels in the light palette colours stay legible on both themes."""
+    bg = theme.T['fig_bg']; fg = theme.T['fig_fg']
+    lb = _lum(bg)
+    ratio = lambda c: (max(_lum(c), lb) + 0.05) / (min(_lum(c), lb) + 0.05)
+    c = np.array(mcolors.to_rgb(color)); f = np.array(mcolors.to_rgb(fg))
+    for _ in range(12):
+        if ratio(c) >= min_ratio:
+            break
+        c = c + 0.15 * (f - c)
+    return mcolors.to_hex(c)
 
 
 MERGE_PPM = 5.0                                 # centroids closer than this (ppm) in an averaged spectrum are one ion
@@ -811,6 +831,8 @@ class PDAApp:
         self.btn_rmch = w.Button(description='Remove last', layout=px(105))
         self.btn_clrch = w.Button(description='Clear', layout=px(70))
         self.chsel = w.SelectMultiple(options=[], rows=5, layout=w.Layout(width='100%'))
+        self.chsel.placeholder = 'No saved channels yet. Add channel keeps the live trace here as a coloured channel.'
+        self.chsel.options = []                              # shows the hint
         self.show_live = w.Checkbox(True, description='Show live channel', indent=False, layout=px(150))
         self.mode = w.Dropdown(options=['overlay', 'normalize', 'stack'], value='overlay', layout=px(120))
         self.labels = w.Checkbox(True, description='Label peaks', indent=False, layout=px(110))
@@ -2224,7 +2246,7 @@ class PDAApp:
         head = w.HBox([self.head_html, w.HBox(tools, layout=w.Layout(align_items='center'))],
                       layout=w.Layout(justify_content='space-between', width='100%', padding='2px 4px 0 4px'))
         head.add_class('pda-head')
-        lab = lambda s: w.Label(s, layout=w.Layout(width='72px'))
+        lab = lambda s: w.Label(s, layout=w.Layout(width='104px'))     # one width: the PDA and MS sliders line up
         left = w.VBox([w.HBox([lab('Time (min)'), self.btn_b10, self.btn_b1, self.tsel, self.btn_f1, self.btn_f10],
                               layout=w.Layout(align_items='center')),
                        w.HBox([lab('View (min)'), self.view, self.zoom], layout=w.Layout(align_items='center'))],
@@ -2268,7 +2290,7 @@ class PDAApp:
             peaks=self._card([sec('Peaks'), self.status, table]),
             heat=self._card([sec('Time × wavelength map'), self.img_heat]))
         if self.ms_ok:
-            msl = w.VBox([w.HBox([lab('Time (min)'), self.ms_b10, self.ms_b1, self.ms_t, self.ms_f1, self.ms_f10],
+            msl = w.VBox([w.HBox([lab('MS time (min)'), self.ms_b10, self.ms_b1, self.ms_t, self.ms_f1, self.ms_f10],
                                  layout=w.Layout(align_items='center'))], layout=w.Layout(width=f'{COL_L - 0.6:.2f}%'))
             msr = w.VBox([w.HBox([self.ms_link, self.ms_delay], layout=w.Layout(align_items='center', flex_flow='row wrap')),
                           self.ms_avg], layout=w.Layout(width=f'{COL_R - 0.6:.2f}%'))

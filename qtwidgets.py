@@ -1316,6 +1316,7 @@ class Select(Widget):
         self._lw, self._dbl = q, []
         self._raw, self._pairs = (), []
         self.icon_for = None                                # optional: value -> QIcon (or None) for each row
+        self.placeholder = ''                               # grey hint shown while the list is empty
         self._value = () if self._multi else None
         q.itemSelectionChanged.connect(self._on_sel)
         q.itemDoubleClicked.connect(lambda _it: [cb() for cb in list(self._dbl)])
@@ -1334,6 +1335,11 @@ class Select(Widget):
         for lab, val in self._pairs:
             ic = self.icon_for(val) if self.icon_for else None
             self._lw.addItem(QtWidgets.QListWidgetItem(ic, lab) if ic is not None else QtWidgets.QListWidgetItem(lab))
+        if not self._pairs and getattr(self, 'placeholder', ''):
+            it = QtWidgets.QListWidgetItem(self.placeholder)  # not selectable, in the placeholder colour
+            it.setFlags(QtCore.Qt.ItemFlag.NoItemFlags)
+            it.setForeground(self._lw.palette().color(QtGui.QPalette.ColorRole.PlaceholderText))
+            self._lw.addItem(it)
         self._lw.blockSignals(False)
         self._value = () if self._multi else None
 

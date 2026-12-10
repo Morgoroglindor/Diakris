@@ -627,10 +627,10 @@ def advise(runs, fit, col, system, goals, eff):
                    "in gradient time) with little loss of resolution.")
     # resolution
     rs, order = resolutions([p['rt'] for p in ps], [p['fwhm_s'] for p in ps])
-    if len(rs):
-        j = int(np.argmin(rs)); srt = [ps[o] for o in order]
+    if np.isfinite(rs).any():                            # a pair without a measurable width has no Rs
+        j = int(np.nanargmin(rs)); srt = [ps[o] for o in order]
         out.append(f"Critical pair (observed): peaks at {srt[j]['rt']:.2f} and {srt[j + 1]['rt']:.2f} min, Rs = {rs[j]:.2f} "
-                   f"(target {goals.rs_target:g}); {int(np.sum(rs < 1.5))} of {len(rs)} neighbouring pairs have Rs < 1.5.")
+                   f"(target {goals.rs_target:g}); {int(np.sum(rs < 1.5))} of {int(np.isfinite(rs).sum())} neighbouring pairs have Rs < 1.5.")
         if rs[j] < goals.rs_target:
             best = None
             for f in (1.25, 1.5, 2, 3, 4):

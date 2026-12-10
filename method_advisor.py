@@ -939,8 +939,10 @@ class AdvisorWindow(QtWidgets.QMainWindow):
 
     def _style_buttons(self):
         import qtwidgets
-        for b in (self.btn_adv, self.btn_opt):                 # accent buttons: colours from the application stylesheet
-            qtwidgets.style_role(b, 'pdaPrimary')
+        qtwidgets.style_role(self.btn_opt, 'pdaPrimary')     # one main action; Advise is the secondary one
+        self.btn_adv.setToolTip('Quick checks from the observed run(s): k*, critical pair, flow, equilibration')
+        self.btn_opt.setToolTip('Fit the retention model and search gradient, flow and temperature for the Rs goal')
+        for b in (self.btn_adv, self.btn_opt):
             b.setMinimumHeight(30)
 
     def _theme_changed(self):
@@ -966,13 +968,20 @@ class AdvisorWindow(QtWidgets.QMainWindow):
             r = self.runs[self.cur]
             ax.plot(r.t, r.y, color=theme.T['fig_fg'], lw=0.9)
             ps = sorted(r.peaks, key=lambda p: p['rt'])
+            span = float(r.t[-1] - r.t[0]) or 1.0
+            gap = span * 0.05                                  # about one label width: labels never overlap
+            shown = []
+            for p in sorted((p for p in ps if p.get('use', True)), key=lambda p: -p.get('height', 0)):
+                if all(abs(p['rt'] - q) > gap for q in shown):
+                    shown.append(p['rt'])
             for p in ps:
                 ok = p.get('use', True)
                 ax.plot(p['rt'], np.interp(p['rt'], r.t, r.y), 'v', color=colors()[1] if ok else theme.T['disabled'], ms=5)
-                if ok: ax.annotate(f"{p['rt']:.2f}", (p['rt'], np.interp(p['rt'], r.t, r.y)), xytext=(0, 5), textcoords='offset points',
-                                   ha='center', fontsize=7, color=colors()[1])
+                if ok and p['rt'] in shown:                    # the tallest peaks get a label; the rest keep their marker
+                    ax.annotate(p.get('name') or f"{p['rt']:.2f}", (p['rt'], np.interp(p['rt'], r.t, r.y)), xytext=(0, 5),
+                                textcoords='offset points', ha='center', fontsize=7, color=colors()[1])
             ax.margins(y=0.15); ax.set_xlim(r.t[0], r.t[-1]); ax.set_ylabel('signal'); ax.set_xlabel('time (min)')
-            ax.set_title(f'{r.name}: observed, with the gradient entered for this run (dashed, %B at the column inlet)', fontsize=9)
+            ax.set_title(f'{r.name}: observed run and its gradient (dashed, %B at the column inlet)', fontsize=9)
             gb = ax.twinx(); sy = self.system(); tD = sy.dwell_volume / r.flow
             tt = np.linspace(r.t[0], r.t[-1], 400); gb.plot(tt, 100 * r.program(tt - tD), '--', color=theme.T['grad'], lw=1.1)
             gb.set_ylim(0, 105); gb.set_ylabel('%B', color=theme.T['grad'])

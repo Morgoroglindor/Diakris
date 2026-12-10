@@ -72,9 +72,19 @@ def _measure(t, y, i0, i1, base):
         while l > 0 and net[l] > half: l -= 1
         r = k
         while r < len(net) - 1 and net[r] > half: r += 1
-        tl = ts[l] + (half - net[l]) / (net[l + 1] - net[l] + 1e-12) * (ts[l + 1] - ts[l]) if l < k else ts[l]
-        tr = ts[r - 1] + (half - net[r - 1]) / (net[r] - net[r - 1] - 1e-12) * (ts[r] - ts[r - 1]) if r > k else ts[r]
-        fwhm = float((tr - tl) * 60)
+        # a side reaches half height only if the trace really drops to it inside the window (a peak cut at a valley by
+        # a drop line may not); a missing side is taken as the mirror of the other, never extrapolated
+        hl = hr = None
+        if l < k and net[l] <= half:
+            hl = ts[k] - (ts[l] + (half - net[l]) / (net[l + 1] - net[l] + 1e-12) * (ts[l + 1] - ts[l]))
+        if r > k and net[r] <= half:
+            hr = (ts[r - 1] + (half - net[r - 1]) / (net[r] - net[r - 1] - 1e-12) * (ts[r] - ts[r - 1])) - ts[k]
+        if hl is not None and hr is not None:
+            fwhm = float((hl + hr) * 60)
+        elif hl is not None or hr is not None:
+            fwhm = float(2 * (hl if hl is not None else hr) * 60)
+        if fwhm == fwhm and fwhm <= 0:
+            fwhm = np.nan
     return dict(rt=float(ts[k]), start=float(ts[0]), end=float(ts[-1]), height=h, area_min=area,
                 area_s=area * 60, fwhm_s=fwhm, base=base, ts=ts, ys=ys)
 
