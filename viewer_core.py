@@ -1138,7 +1138,7 @@ class PDAApp:
         self.btn_exp = w.Button(description='Export CSV', tooltip='Export the datasets ticked in the Export data tab',
                                 layout=px(110))
         self.msg = w.HTML(layout=w.Layout(margin='0 8px 0 0'))
-        self.status = w.HTML(); self.table_box = w.HTML(layout=w.Layout(width='100%', margin='0'))
+        self.status = w.HTML(); self.table_box = w.DataTable(layout=w.Layout(width='100%', margin='0'))
         for b in (self.btn_addch, self.btn_add, self.btn_exp, self.fb_open, self.sv_btn, self.ex_btn):
             b.add_class('pda-primary')
         steps = [self.btn_b10, self.btn_b1, self.btn_f1, self.btn_f10, self.btn_prevf, self.btn_nextf]
@@ -1525,7 +1525,7 @@ class PDAApp:
         self.draw_main()
         if self.ms_ok:
             self.draw_ms_chrom()
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
         self._export_preview()
 
     def _push_frac(self):
@@ -2276,7 +2276,7 @@ class PDAApp:
             speccol = self.speccol = self._side_panel()
         else:
             speccol = self.speccol = w.VBox([self.img_spec, axes_box], layout=w.Layout(width=f'{COL_R:.3f}%'))
-        table = w.VBox([self.table_box]); table.add_class('pda-scroll')
+        table = w.VBox([self.table_box])                    # the table scrolls itself, under a fixed header
         # the wavelength column is as tall as the chromatogram picture: label by the title, slider along the plot, value
         # by the time axis (the 3 columns share the width so the chromatogram and the spectrum keep the same height)
         wlcol = w.VBox([self.wl_v, self.wl_vt], layout=w.Layout(width=f'{WLCOL_PX}px', padding='6px 0 4px 0'))
@@ -2450,6 +2450,7 @@ class PDAApp:
         self.view.observe(S(self._on_view), 'value')
         self.zoom.observe(S(self._on_zoom), 'value')
         self.jump.observe(S(self._on_jump), 'value')
+        self.table_box.on_row(S(self._table_row_clicked))   # a click on a peak's row goes to it
         self.mwin.observe(S(lambda ch: self.draw_main() if self.tabs.selected_index == self.MANUAL_TAB else None), 'value')
         self.tabs.observe(S(lambda ch: self.draw_main() if self.MANUAL_TAB in (ch['old'], ch['new']) else None),
                           'selected_index')
@@ -3205,7 +3206,7 @@ class PDAApp:
         for i, r in enumerate(self.ms_res):
             r['color'] = INK if r['label'] == 'TIC' else PALETTE[i % len(PALETTE)]
         self._heat_key = None
-        self.update_status(); self.table_box.value = self.table_html()
+        self.update_status(); self.table_box.value = self.table_view()
         self.redraw(); self.draw_spec(); self.draw_ms_spec()
         self.update_save_info(); self.update_style_info()
 
@@ -3483,7 +3484,7 @@ class PDAApp:
         self.manual_info.value = ("<div class='pda-lines'>Windows: " + ', '.join(f'{a:.2f}–{b:.2f} min' for a, b in self.manual)
                                   + '</div>' if self.manual else "<div class='pda-note'>No manual windows yet.</div>")
         self.redraw(); self.draw_spec(); self.draw_ms_spec()
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
 
     def update_jump(self):
         items = sorted(self.rows + self.ms_rows, key=lambda q: q['rt'])
@@ -3574,7 +3575,7 @@ class PDAApp:
         self._peak_rts = np.unique(np.round([q['rt'] for q in self.rows + self.ms_rows], 4))
         self.update_jump(); self.update_status()
         self.draw_ms_chrom(); self._export_preview()
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
 
     # ---- peaks: fitted windows, names, the compound library, the formula on the mass spectrum, sessions, the report
     def add_fit(self, win=None, n=None, n_min=1):
@@ -3674,7 +3675,7 @@ class PDAApp:
 
     def _names_changed(self):
         self.redraw()
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
         self._push_names()
 
     def _push_names(self):
@@ -3889,7 +3890,7 @@ class PDAApp:
     # ---- peak labels: which peaks, and their text
     def _labels_changed(self):
         self.redraw()
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
 
     def _peak_numbers(self):
         """Shared peak numbers in time order, and the MS peaks that have a UV peak. UV peaks of different channels within
@@ -3936,7 +3937,7 @@ class PDAApp:
             return (f"{q['rt']:.2f}" if how == 'rt' else str(nums.get(id(q), '')) if how == 'num'
                     else f"{nums.get(id(q), '')} ({q['rt']:.2f})")
         return [(m[0] * 1e6,) + m[1:5] + (text(m[5]),) for m in named] + [m[:5] + (text(m[5]),) for m in marks]
-        self.table_box.value = self.table_html()
+        self.table_box.value = self.table_view()
 
     # ---- mouse on the chromatograms and the mass spectrum: wheel = zoom, left drag = zoom to a range, right drag = pan,
     #      click = move the cursor, double-click = reset
@@ -5080,7 +5081,7 @@ class PDAApp:
     # ----------------------------------------------------------------------- table
     def _set_peak_colors(self, on):
         STYLE['peak_colors'] = bool(on)
-        self.redraw(); self.draw_ms_chrom(); self.table_box.value = self.table_html()
+        self.redraw(); self.draw_ms_chrom(); self.table_box.value = self.table_view()
 
     def table(self):
         rows = self.rows + self.ms_rows
@@ -5109,6 +5110,51 @@ class PDAApp:
             if nums is not None:
                 out[-1] = {'peak no.': nums.get(id(q), ''), **out[-1]}
         return pd.DataFrame(out)
+
+    TABLE_TIPS = {'S/N': 'height / noise σ of the trace', 'Rs': 'resolution to the next peak of the same trace',
+                  'tailing': 'USP tailing factor (at 5 % of the height)',
+                  'fraction': 'fraction collector tube(s) that collected part of the peak (start to end)',
+                  'N': 'theoretical plates, 5.54 (tR / w½)²',
+                  'purity': f'PDA peak purity: spectra on both slopes vs the apex (1000 = same shape); flagged under '
+                            f'{PURITY_FLAG} when S/N ≥ {PURITY_MIN_SN}'}
+
+    def table_view(self):
+        """The peak table for the table widget: cells as (text, sort value, style), a colour swatch per row."""
+        df = self.table()
+        if getattr(self, '_frac_ready', False):              # the fraction list names the peaks inside each tube
+            self.f_list.value = self._fraction_html()
+        self._side_fill()
+        left = ('channel', 'unit', 'source', 'name', 'fraction')
+        rows = []
+        for rec in df.to_dict('records'):
+            row = []
+            for c, v in rec.items():
+                if c == 'purity' and v == v and v < PURITY_FLAG and rec.get('S/N', 0) >= PURITY_MIN_SN:
+                    row.append((f'{v:.0f} ⚠', float(v), 'err'))
+                elif c in left:
+                    row.append((str(v), str(v), None))
+                elif c in ('#', 'peak no.'):
+                    row.append((str(v), float(v) if isinstance(v, (int, float)) else str(v), None))
+                else:
+                    num = float(v) if isinstance(v, (int, float, np.floating)) else float('nan')
+                    row.append((html.unescape(fmt_num(v, self.TABLE_DEC.get(c, 3))), num, None))
+            rows.append(row)
+        return dict(columns=list(df.columns), rows=rows, swatches=list(self._row_colors), tips=self.TABLE_TIPS, left=left,
+                    err_color=theme.T['err'], err_tip='The spectrum changes across the peak: another compound may co-elute',
+                    empty='No peaks above the threshold. Lower k in Peak detection, widen the detection window, or '
+                          'integrate a manual window.')
+
+    def _table_row_clicked(self, i):
+        """A click on a row of the peak table puts the time cursor on that peak (and brings it into view)."""
+        allq = self.rows + self.ms_rows
+        if not 0 <= i < len(allq):
+            return
+        q = allq[i]; t = self._uv_time(q, i >= len(self.rows))
+        a, b = self.view.value
+        if not a <= t <= b:                                  # outside the zoomed range: centre the view on it
+            half = (b - a) / 2
+            self.set_view(t - half, t + half, mark_custom=True)
+        self.tsel.value = float(t)
 
     def table_html(self):
         df = self.table()

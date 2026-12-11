@@ -278,13 +278,14 @@ QToolButton:disabled {{ color: {disabled}; }}
 QStatusBar {{ background: {window}; color: {muted}; border-top: 1px solid {rule}; }}
 QStatusBar::item {{ border: none; }}
 QStatusBar QLabel {{ color: {muted}; padding: 0 6px; }}
+QLabel#pdaNote {{ color: {muted}; }}
 
 /* lists, tables, text views */
 QAbstractItemView {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
               alternate-background-color: {zebra}; selection-background-color: {sel}; selection-color: {text};
               gridline-color: {rule}; outline: none; }}
 QHeaderView::section {{ background: {header}; color: {muted}; border: none; border-bottom: 1px solid {rule};
-              border-right: 1px solid {rule}; padding: 4px 6px; font-weight: 600; }}
+              border-right: 1px solid {rule}; padding: 4px 16px 4px 6px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {header}; border: none; border-bottom: 1px solid {rule}; }}
 QPlainTextEdit, QTextEdit {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
               selection-background-color: {a}; }}

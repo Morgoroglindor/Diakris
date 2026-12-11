@@ -44,8 +44,9 @@ def test_switch_at_run_time_recolours_viewer_widgets(qapp, pda_csv, light_after)
     v = core.start(pda_csv); win = _hosted(qapp, v)
     theme.listeners.append(core.refresh_theme)
     try:
-        nav, scroll = v._ui_parts['nav'], v._ui_parts['table']                      # this viewer's (not an old one's)
-        assert nav._inner.objectName() == 'pdaNav' and scroll.qw.objectName() == 'pdaScroll'
+        nav = v._ui_parts['nav']                                                    # this viewer's (not an old one's)
+        assert nav._inner.objectName() == 'pdaNav'
+        assert v.table_box._t.window() is win                                       # the peak table lives in the window
         assert _bg(nav._inner) == theme.LIGHT['alt'].lower()
         theme.apply(qapp, 'dark'); qapp.processEvents()
         assert _bg(nav._inner) == theme.DARK['alt'].lower()                       # what you see, not just a setting

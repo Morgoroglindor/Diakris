@@ -782,6 +782,103 @@ class HTML(Widget):
         self._notify('value', old, v)                      # like the other widgets (the status bar mirrors messages)
 
 
+class _SortItem(QtWidgets.QTableWidgetItem):
+    """A cell that sorts by its number (NaN last), or by its text when it has none."""
+    def __lt__(self, other):
+        a, b = self.data(Qt.ItemDataRole.UserRole), other.data(Qt.ItemDataRole.UserRole)
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            na, nb = a != a, b != b
+            if na or nb:
+                return nb and not na                     # numbers before empty cells, whichever way it sorts
+            return a < b
+        return self.text().lower() < other.text().lower()
+
+
+class DataTable(Widget):
+    """A data table with a fixed header, sorting by clicking a column, a coloured swatch per row and a click callback.
+    value = dict(columns=[...], rows=[[(text, sort value, style) ...], ...], swatches=[colour per row], tips={col: tip},
+                 left=set of left-aligned columns, empty='message when there are no rows'); style None, 'err' or 'dim'.
+    on_row(fn): fn(row) with the row's index in the given rows, whatever the sort order."""
+    MAX_ROWS = 14
+
+    def __init__(self, layout=None, **kw):
+        super().__init__(layout, **kw)
+        box = QtWidgets.QWidget(); v = QtWidgets.QVBoxLayout(box); v.setContentsMargins(0, 0, 0, 0); v.setSpacing(0)
+        t = QtWidgets.QTableWidget()
+        t.setEditTriggers(QtWidgets.QAbstractItemView.EditTrigger.NoEditTriggers)
+        t.setSelectionBehavior(QtWidgets.QAbstractItemView.SelectionBehavior.SelectRows)
+        t.setSelectionMode(QtWidgets.QAbstractItemView.SelectionMode.SingleSelection)
+        t.verticalHeader().setVisible(False); t.setAlternatingRowColors(True); t.setShowGrid(False)
+        t.setWordWrap(False); t.setSortingEnabled(True)
+        t.horizontalHeader().setSectionResizeMode(QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        t.horizontalHeader().setStretchLastSection(False)
+        t.horizontalHeader().setSortIndicatorShown(True)
+        t.horizontalHeader().setToolTip('Click a column to sort; click a row to go to that peak')
+        t.setVerticalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        t.setHorizontalScrollMode(QtWidgets.QAbstractItemView.ScrollMode.ScrollPerPixel)
+        t.cellClicked.connect(lambda r, c: self._clicked(r))
+        msg = QtWidgets.QLabel(); msg.setWordWrap(True); msg.setObjectName('pdaNote'); msg.setContentsMargins(10, 8, 10, 8)
+        v.addWidget(t); v.addWidget(msg)
+        self._t, self._msg, self._cb, self._value = t, msg, [], None
+        self._init_qt(box)
+        self.value = dict(columns=[], rows=[])
+
+    def on_row(self, fn):
+        self._cb.append(fn)
+
+    def _clicked(self, r):
+        it = self._t.item(r, 0)
+        if it is not None:
+            k = it.data(Qt.ItemDataRole.UserRole + 1)
+            for fn in list(self._cb):
+                fn(int(k))
+
+    @property
+    def value(self): return self._value
+
+    @value.setter
+    def value(self, v):
+        self._value = v = dict(v or {})
+        t = self._t; cols, rows = list(v.get('columns', [])), list(v.get('rows', []))
+        empty = not rows
+        self._msg.setVisible(empty); self._msg.setText(v.get('empty', '') if empty else '')
+        t.setVisible(not empty)
+        if empty:
+            return
+        sort_col = t.horizontalHeader().sortIndicatorSection(); sort_ord = t.horizontalHeader().sortIndicatorOrder()
+        old_cols = [t.horizontalHeaderItem(i).text() for i in range(t.columnCount()) if t.horizontalHeaderItem(i)]
+        t.setSortingEnabled(False); t.clearContents()
+        t.setColumnCount(len(cols)); t.setRowCount(len(rows))
+        tips, left = v.get('tips', {}), set(v.get('left', ()))
+        sw = v.get('swatches') or []
+        err = QtGui.QColor(v.get('err_color', '#B3261E'))
+        for j, c in enumerate(cols):
+            h = QtWidgets.QTableWidgetItem(c); h.setToolTip(tips.get(c, ''))
+            h.setTextAlignment(int((_AL.AlignLeft if c in left else _AL.AlignRight) | _AL.AlignVCenter))
+            t.setHorizontalHeaderItem(j, h)
+        for i, row in enumerate(rows):
+            for j, cell in enumerate(row):
+                text, key, style = (list(cell) + [None, None])[:3] if isinstance(cell, (tuple, list)) else (str(cell), None, None)
+                it = _SortItem(text)
+                it.setData(Qt.ItemDataRole.UserRole, key if key is not None else text)
+                it.setData(Qt.ItemDataRole.UserRole + 1, i)
+                it.setTextAlignment(int((_AL.AlignLeft if cols[j] in left else _AL.AlignRight) | _AL.AlignVCenter))
+                if j == 0 and i < len(sw) and sw[i]:
+                    pm = QtGui.QPixmap(10, 10); pm.fill(QtGui.QColor(sw[i])); it.setIcon(QtGui.QIcon(pm))
+                if style == 'err':
+                    it.setForeground(err); f = it.font(); f.setBold(True); it.setFont(f)
+                    it.setToolTip(v.get('err_tip', ''))
+                t.setItem(i, j, it)
+        t.setSortingEnabled(True)
+        if old_cols == cols and 0 <= sort_col < len(cols):
+            t.sortItems(sort_col, sort_ord)                # keep the user's sort when the peaks are recomputed
+        else:
+            t.horizontalHeader().setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        rh = t.verticalHeader().defaultSectionSize(); hh = t.horizontalHeader().sizeHint().height()
+        sb = t.horizontalScrollBar().sizeHint().height()
+        t.setFixedHeight(hh + rh * min(len(rows), self.MAX_ROWS) + sb + 4)
+
+
 class Button(Widget):
     _width_mode = 'min'
 

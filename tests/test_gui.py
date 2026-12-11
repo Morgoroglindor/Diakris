@@ -144,3 +144,25 @@ def test_unreadable_first_file_keeps_the_start_page(qapp, tmp_path, monkeypatch)
         assert core.app is None and not win.acts['export'].isEnabled()
     finally:
         win.close()
+
+
+def test_peak_table_sorts_and_a_row_click_goes_to_the_peak(qapp, tmp_path):
+    import numpy as np
+    from PyQt6 import QtCore
+    import viewer_core as core
+    from conftest import gauss, write_matrix_csv
+    t = np.linspace(0, 10, 1201); wl = np.arange(200.0, 402.0, 2.0)
+    A = np.outer(gauss(t, 3.0, 0.05, 50) + gauss(t, 6.0, 0.05, 100), gauss(wl, 254, 30, 1.0) + 0.2)
+    v = core.start(core.Dataset.load(write_matrix_csv(str(tmp_path / 'r.csv'), t, wl, A))); v.ui()
+    try:
+        tb = v.table_box._t
+        cols = [tb.horizontalHeaderItem(i).text() for i in range(tb.columnCount())]
+        h = cols.index('height'); rt = cols.index('RT (min)')
+        tb.sortItems(h, QtCore.Qt.SortOrder.DescendingOrder)
+        assert float(tb.item(0, rt).text()) == pytest.approx(6.0, abs=0.02)        # the tallest peak first
+        tb.cellClicked.emit(1, 0)
+        assert v.tsel.value == pytest.approx(3.0, abs=0.02)                         # the row's peak, not row 1 of the data
+        v.refresh()
+        assert tb.horizontalHeader().sortIndicatorSection() == h                    # the sort survives a recompute
+    finally:
+        v.close()
