@@ -98,6 +98,18 @@ PDA + MS together (viewer, LC-MS files)
   Save figures > "PDA + MS (one figure)" writes the four plots as one figure (PNG / TIFF / JPG, or vector PDF / SVG): the
   same drawing code as on screen (PDAApp.combined_figure), the cursor marking the time of both spectra.
 
+Interface (since 1.7.2)
+  - Look: neutral paper and graphite (theme.py, key 'graphite'); the accent marks only the time cursor, the selection
+    and the one main action of a view. Flat panels with hairline rules, 3 px control corners, Bahnschrift for titles,
+    Segoe UI Variable for the rest. Peaks are filled in their trace's colour by default (Display > Each peak its own
+    colour for the old look); peak labels keep a 3:1 contrast with the plot (viewer_core.readable).
+  - Tabs in five groups (Trace, Peaks, Spectra, Overlays, Output) above the tabs themselves (PDAApp.TAB_GROUPS); the
+    tab indices are unchanged, so sessions and settings still restore the tab.
+  - Ctrl+K (View > Command palette): every menu command and every tab, found by typing (palette.py).
+  - Peak table (qtwidgets.DataTable): fixed header, click a column to sort, click a row to go to the peak.
+  - Start page: recent runs as a table with their folder and date. Labelled controls carry their label as the
+    accessible name; the arrow step buttons are named for screen readers. Error messages say what to do next.
+
 Peak areas and baselines (since 1.7.1; tests/test_area_accuracy.py measures them on traces of known area)
   - Bounds (pda_tools.auto_peaks): a peak runs out on both sides until the trace is back at its baseline (within the
     noise, or 0.1 % of the height), not only to 2 sigma / 1 % (which lost about 2 % of the area). The search window for

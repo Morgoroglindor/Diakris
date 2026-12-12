@@ -135,6 +135,8 @@ def test_each_peak_has_its_own_colour(core, pda_csv):
     from matplotlib.collections import PolyCollection
     v = core.start(core.Dataset.load(pda_csv)); v.ui()
     try:
+        assert not v.pk_colors.value                                             # off by default: one colour per trace
+        v.pk_colors.value = True
         fills = [c for c in v.figC.axes[0].collections if isinstance(c, PolyCollection)]
         cols = {tuple(np.round(fc[:3], 3)) for c in fills for fc in c.get_facecolors()}
         assert len(v.rows) >= 2 and len(cols) == len(v.rows)                  # one colour per peak
@@ -143,4 +145,4 @@ def test_each_peak_has_its_own_colour(core, pda_csv):
         fills = [c for c in v.figC.axes[0].collections if isinstance(c, PolyCollection)]
         assert len({tuple(np.round(fc[:3], 3)) for c in fills for fc in c.get_facecolors()}) == 1
     finally:
-        v.pk_colors.value = True; v.close()
+        v.pk_colors.value = False; v.close()

@@ -166,3 +166,18 @@ def test_peak_table_sorts_and_a_row_click_goes_to_the_peak(qapp, tmp_path):
         assert tb.horizontalHeader().sortIndicatorSection() == h                    # the sort survives a recompute
     finally:
         v.close()
+
+
+def test_command_palette_finds_commands_and_tabs(qapp):
+    import palette
+    ran = []
+    entries = [('Export CSV', 'File   Ctrl+E', lambda: ran.append('export')),
+               ('Save figures', 'File   Ctrl+S', lambda: ran.append('figures')),
+               ('Baseline tab', 'Trace settings', lambda: ran.append('baseline'))]
+    assert [e[0] for e in palette.matches(entries, 'base')] == ['Baseline tab']
+    assert [e[0] for e in palette.matches(entries, 'sav fig')] == ['Save figures']
+    assert len(palette.matches(entries, '')) == 3
+    dlg = palette.CommandPalette(None, entries)
+    dlg.edit.setText('export'); dlg._run()
+    qapp.processEvents()
+    assert ran == ['export']

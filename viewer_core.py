@@ -341,7 +341,7 @@ STYLE_DEFAULT = dict(
     chrom_w=9.4, fig_h=4.4, spec_aspect=1.18, ms_h=3.4, heat_h=2.3, unit='in',
     accent='#8C2155', ink='#222222', ms_color='#000000',
     palette=list(PALETTES['Tableau (default)']), pins=list(PIN_PALETTES['Default']),
-    cmap='viridis', fill_alpha=0.3, peak_colors=True,
+    cmap='viridis', fill_alpha=0.18, peak_colors=False,
     spec={}, mss={}, grad=dict(GRAD_DEFAULT), frac=dict(FRAC_DEFAULT), refs=[], refs_opts=dict(REF_OPTS))                                         # per-plot settings of the UV-Vis and mass spectra (see PANEL_KEYS)
 STYLE_PRESETS = {                                           # applied on top of the default style
     'Default (screen)': {},
@@ -1034,9 +1034,9 @@ class PDAApp:
         self.sp_xlim = (xa, xb); self.sp_ylim = None; self._sp_cur = None; self._alock = False; self._drag = None
         self._mouse = None
         self.sp_x = w.FloatRangeSlider(value=[xa, xb], min=w0, max=w1, step=1.0, continuous_update=True, readout_format='.0f',
-                                       layout=grow(), style={'handle_color': ACCENT})
+                                       layout=grow())
         self.sp_y = w.FloatRangeSlider(value=[0.0, 1.0], min=-1.0, max=2.0, step=0.005, continuous_update=True,
-                                       readout_format='.3g', layout=grow(), style={'handle_color': ACCENT})
+                                       readout_format='.3g', layout=grow())
         self.sp_yauto = w.Checkbox(True, description='Auto Y', indent=False, layout=px(80))
         self.sp_reset = w.Button(description='Reset axes', tooltip='Full wavelength range, automatic Y', layout=px(95))
         self.sp_xmin = w.FloatText(value=xa, layout=px(175), **D('X from (nm)', 85))
@@ -1166,6 +1166,7 @@ class PDAApp:
         self.tabs = self._build_tabs()
         if settings and settings.get('tab') is not None:
             self.tabs.selected_index = min(settings['tab'], len(self.tabs.children) - 1)
+        self._make_tab_groups()
         self._wire()
         self._hook_mouse()
         self.update_save_info()
@@ -1323,7 +1324,54 @@ class PDAApp:
         tabs = w.Tab(children=pages)
         for i, n in enumerate(names):
             tabs.set_title(i, n)
+        self._tab_names = list(names)
         return tabs
+
+    # the tabs in five groups: a row of group buttons above, the group's own tabs below (indices stay the same)
+    TAB_GROUPS = (('Trace', ('Channel', 'Trace', 'Baseline')),
+                  ('Peaks', ('Peak detection', 'Manual windows', 'Peak names', 'Fractions')),
+                  ('Spectra', ('Spectrum', 'MS', 'Reference spectra')),
+                  ('Overlays', ('Gradient (%B)', 'Compare runs')),
+                  ('Output', ('Display', 'Save figures', 'Export data')))
+
+    def _group_of(self, i):
+        n = self._tab_names[i] if 0 <= i < len(self._tab_names) else ''
+        return next((g for g, members in self.TAB_GROUPS if n in members), self.TAB_GROUPS[0][0])
+
+    def _make_tab_groups(self):
+        groups = [g for g, members in self.TAB_GROUPS if any(n in members for n in self._tab_names)]
+        self.tab_group = w.ToggleButtons(options=groups, value=self._group_of(self.tabs.selected_index),
+                                         style={'button_width': '96px'})
+        self.tab_group.qw.setObjectName('pdaGroups')           # styled as the upper level of tabs (theme.stylesheet)
+        self._glock_tabs = False
+
+        def show(group, keep=False):
+            members = dict(self.TAB_GROUPS)[group]
+            bar = self.tabs.qw
+            first = None
+            for i, n in enumerate(self._tab_names):
+                vis = n in members
+                bar.setTabVisible(i, vis)
+                if vis and first is None:
+                    first = i
+            if not keep and self._tab_names[self.tabs.selected_index] not in members and first is not None:
+                self.tabs.selected_index = first
+
+        def on_group(ch):
+            if not self._glock_tabs:
+                show(ch['new'])
+
+        def on_tab(ch):                                      # a tab chosen from code (a menu, a session): follow it
+            g = self._group_of(ch['new'])
+            if g != self.tab_group.value:
+                self._glock_tabs = True
+                try:
+                    self.tab_group.value = g; show(g, keep=True)
+                finally:
+                    self._glock_tabs = False
+        self.tab_group.observe(self._safe(on_group), 'value')
+        self.tabs.observe(self._safe(on_tab), 'selected_index')
+        show(self.tab_group.value, keep=True)
 
     @staticmethod
     def _split(p):
@@ -2218,15 +2266,15 @@ class PDAApp:
         src = self.ds.source
         kind = ('GC-MS' if 'GC-MS' in getattr(self.ds.source, 'format', '') else 'LC-MS') if self.ms_ok else ('PDA' if len(self.ds.wl) > 2 else 'Trace')
         fmt = getattr(src, 'format', '') or KIND_NAMES.get(kind_of(src.path) or '', '')
-        bits = ([f"{len(self.ds.t)} points", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min"] if self.trace_only else
-                [f"{len(self.ds.t)} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min", f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"])
+        bits = ([f"{len(self.ds.t):,} points", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min"] if self.trace_only else
+                [f"{len(self.ds.t):,} spectra", f"{self.ds.t[0]:.1f}–{self.ds.t[-1]:.1f} min", f"{self.ds.wl[0]:.0f}–{self.ds.wl[-1]:.0f} nm"])
         if self.ms_ok:
             bits.append(f"MS: {len(src.events)} event{'s' if len(src.events) != 1 else ''}")
         if fmt:
             bits.append(html.escape(fmt))
         return (CSS + f"<div class='pda-title'>{html.escape(src.name)}</div>"
                 f"<div class='pda-meta'><span class='pda-chip'>&nbsp;{kind}&nbsp;</span>&nbsp;&nbsp;"
-                + ' &nbsp;·&nbsp; '.join(bits) + '</div>')
+                + '&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;'.join(bits) + '</div>')   # plain gaps between the facts, no bullets
 
     @staticmethod
     def _section(title):
@@ -2286,7 +2334,7 @@ class PDAApp:
             pda=w.HBox(([w.Label('', layout=w.Layout(width=f'{WLCOL_PX}px'))] if self.ms_ok else []) + [self.img_chrom, speccol]
                        if self.trace_only else [wlcol, self.img_chrom, speccol],
                        layout=w.Layout(width='100%', align_items='flex-start')),
-            nav=nav, tabs=self.tabs, table=table, plots=self._card(),
+            nav=nav, tabs=w.VBox([self.tab_group, self.tabs], layout=w.Layout(gap='4px')), table=table, plots=self._card(),
             peaks=self._card([sec('Peaks'), self.status, table]),
             heat=self._card([sec('Time × wavelength map'), self.img_heat]))
         if self.ms_ok:
@@ -3201,7 +3249,7 @@ class PDAApp:
         self._apply_layout()
         if self._root is not None:
             self.head_html.value = self._head_html()
-        for s in (self.tsel, self.sp_x, self.sp_y) + ((self.ms_t,) if self.ms_ok else ()):
+        for s in (self.tsel,) + ((self.ms_t,) if self.ms_ok else ()):   # only the time cursors wear the accent
             s.style.handle_color = ACCENT
         for i, r in enumerate(self.ms_res):
             r['color'] = INK if r['label'] == 'TIC' else PALETTE[i % len(PALETTE)]
@@ -3693,9 +3741,9 @@ class PDAApp:
                 for n in self.names) + '</div>')
         lib = library.load()
         self._lock = True
-        self.lib_list.options = [(f"{e['name']}  ·  {e.get('rt', float('nan')):.2f} min"
-                                  + (f"  ·  λmax {', '.join(f'{x:.0f}' for x in e['lmax'])} nm" if e.get('lmax') else '')
-                                  + (f"  ·  m/z {e['mz']:.4g}" if e.get('mz') is not None else ''), e['name']) for e in lib]
+        self.lib_list.options = [(f"{e['name']}, {e.get('rt', float('nan')):.2f} min"
+                                  + (f", λmax {', '.join(f'{x:.0f}' for x in e['lmax'])} nm" if e.get('lmax') else '')
+                                  + (f", m/z {e['mz']:.4g}" if e.get('mz') is not None else ''), e['name']) for e in lib]
         self._lock = False
         self.lib_info.value = (f"<div class='pda-note'>{len(lib)} compound(s) in {html.escape(library.default_path())}</div>")
 
@@ -5130,7 +5178,7 @@ class PDAApp:
             row = []
             for c, v in rec.items():
                 if c == 'purity' and v == v and v < PURITY_FLAG and rec.get('S/N', 0) >= PURITY_MIN_SN:
-                    row.append((f'{v:.0f} ⚠', float(v), 'err'))
+                    row.append((f'{v:.0f}', float(v), 'err'))      # in the error colour, bold; the tip says why
                 elif c in left:
                     row.append((str(v), str(v), None))
                 elif c in ('#', 'peak no.'):

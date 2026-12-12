@@ -20,11 +20,12 @@ import tempfile
 # light / midlight / mid / dark / shadow: the bevel shades Fusion still uses for a few frames.
 # accent_fg: the accent as text / marks on the page; grad: the %B curve; btn_off: a disabled coloured button;
 # sel: selected rows / menu items; header: table headers; zebra: every other table row.
-LIGHT = dict(name='light', window='#F2F1F5', card='#FFFFFF', base='#FFFFFF', alt='#F7F6F9', text='#1F2024',
-             button='#FFFFFF', hover='#EFEDF3', pressed='#E3E0E9', border='#CFCAD6', muted='#6B6F78', rule='#E3DFE8',
-             err='#B3261E', ok='#2E7D32', groove='#DCD8E1', tip='#FFFFFF', disabled='#A3A3AB',
-             light='#FFFFFF', midlight='#F3F1F5', mid='#B9B5C0', dark='#9E9AA6', shadow='#6E6A75',
-             header='#F5F3F8', zebra='#FAF9FC', sel='#F5E6ED', scroll='#CBC6D2', scroll_hover='#A9A3B3',
+LIGHT = dict(name='light', window='#F1F2F3', card='#FFFFFF', base='#FFFFFF', alt='#F7F8F8', text='#1C1D20',
+             button='#FFFFFF', hover='#ECEDEF', pressed='#E1E3E6', border='#C9CCD1', muted='#5D6169', rule='#DEE0E3',
+             err='#B3261E', ok='#2E7D32', groove='#D9DBDF', tip='#FFFFFF', disabled='#A2A5AB',
+             light='#FFFFFF', midlight='#F2F3F4', mid='#B8BBC1', dark='#9C9FA6', shadow='#6C6F75',
+             header='#F4F5F6', zebra='#F9F9FA', sel='#F3E5EC', scroll='#C9CCD1', scroll_hover='#A5A9B0',
+             graphite='#3F4248',
              fig_bg='white', fig_fg='black', fig_grid='0.88', ink='#222222', link='#8C2155',
              accent_fg='#8C2155', grad='#2E7D32', btn_off='#DAD6E0', btn_off_text='#F7F6F9')
 DARK = dict(name='dark', window='#131417', card='#1B1C21', base='#111215', alt='#202127', text='#E6E6EA',
@@ -32,6 +33,7 @@ DARK = dict(name='dark', window='#131417', card='#1B1C21', base='#111215', alt='
             err='#FF8A80', ok='#81C784', groove='#3B3E49', tip='#272930', disabled='#6E727C',
             light='#3D404B', midlight='#34363F', mid='#24262D', dark='#0B0B0D', shadow='#000000',
             header='#202127', zebra='#17181C', sel='#432636', scroll='#3B3E48', scroll_hover='#4E525E',
+            graphite='#8F949D',
             fig_bg='#1B1C21', fig_fg='#E6E6EA', fig_grid='0.25', ink='#F2F2F4', link='#E58FB5',
             accent_fg='#E58FB5', grad='#66BB6A', btn_off='#31333B', btn_off_text='#6E727C')
 
@@ -192,10 +194,10 @@ def stylesheet(accent=None, accent_fg=None):
         t['accent_fg'] = t['link'] = accent_fg
     return """
 QMainWindow, QDialog {{ background: {window}; }}
-QToolTip {{ background: {tip}; color: {text}; border: 1px solid {border}; padding: 5px 7px; border-radius: 4px; }}
+QToolTip {{ background: {tip}; color: {text}; border: 1px solid {border}; padding: 5px 7px; border-radius: 2px; }}
 
 /* buttons */
-QPushButton {{ background: {button}; color: {text}; border: 1px solid {border}; border-radius: 5px; padding: 3px 10px;
+QPushButton {{ background: {button}; color: {text}; border: 1px solid {border}; border-radius: 3px; padding: 3px 10px;
               min-height: 18px; }}
 QPushButton:hover {{ background: {hover}; }}
 QPushButton:pressed {{ background: {pressed}; }}
@@ -204,7 +206,7 @@ QPushButton:disabled {{ background: {window}; color: {disabled}; border-color: {
 QPushButton:default {{ border-color: {a}; }}
 
 /* text fields, spin boxes, drop-downs */
-QLineEdit, QAbstractSpinBox, QComboBox {{ background: {base}; color: {text}; border: 1px solid {border}; border-radius: 4px;
+QLineEdit, QAbstractSpinBox, QComboBox {{ background: {base}; color: {text}; border: 1px solid {border}; border-radius: 3px;
               padding: 2px 6px; min-height: 18px; selection-background-color: {a}; selection-color: white; }}
 QLineEdit:hover, QAbstractSpinBox:hover, QComboBox:hover {{ border-color: {scroll_hover}; }}
 QLineEdit:focus, QAbstractSpinBox:focus, QComboBox:focus, QComboBox:on {{ border-color: {a}; }}
@@ -229,21 +231,21 @@ QComboBox QAbstractItemView {{ background: {card}; border: 1px solid {border}; p
 /* check boxes, radio buttons */
 QCheckBox, QRadioButton {{ spacing: 7px; }}
 QCheckBox::indicator, QRadioButton::indicator {{ width: 14px; height: 14px; border: 1px solid {border}; background: {base}; }}
-QCheckBox::indicator {{ border-radius: 4px; }}
+QCheckBox::indicator {{ border-radius: 2px; }}
 QRadioButton::indicator {{ border-radius: 8px; }}
-QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {a}; }}
-QCheckBox::indicator:checked {{ background: {a}; border-color: {a}; image: url({img_check}); }}
-QRadioButton::indicator:checked {{ background: {a}; border-color: {a}; image: url({img_dot}); }}
+QCheckBox::indicator:hover, QRadioButton::indicator:hover {{ border-color: {graphite}; }}
+QCheckBox::indicator:checked {{ background: {graphite}; border-color: {graphite}; image: url({img_check}); }}
+QRadioButton::indicator:checked {{ background: {graphite}; border-color: {graphite}; image: url({img_dot}); }}
 QCheckBox::indicator:disabled, QRadioButton::indicator:disabled {{ background: {window}; border-color: {rule}; }}
 QCheckBox::indicator:checked:disabled {{ background: {btn_off}; border-color: {btn_off}; image: url({img_check_off}); }}
 QCheckBox:disabled, QRadioButton:disabled {{ color: {disabled}; }}
 
 /* tabs */
-QTabWidget::pane {{ background: {card}; border: 1px solid {rule}; border-radius: 6px; top: -1px; }}
+QTabWidget::pane {{ background: {card}; border: 1px solid {rule}; border-radius: 0px; top: -1px; }}
 QTabBar {{ qproperty-drawBase: 0; }}
 QTabBar::tab {{ background: transparent; color: {muted}; border: none; border-bottom: 2px solid transparent;
               padding: 6px 11px 5px 11px; margin-right: 1px; }}
-QTabBar::tab:hover {{ color: {text}; background: {hover}; border-top-left-radius: 4px; border-top-right-radius: 4px; }}
+QTabBar::tab:hover {{ color: {text}; border-bottom: 2px solid {border}; }}
 QTabBar::tab:selected {{ color: {text}; border-bottom: 2px solid {a}; background: transparent; }}
 QTabBar::tab:disabled {{ color: {disabled}; }}
 QTabBar QToolButton {{ background: {card}; border: 1px solid {rule}; border-radius: 3px; }}
@@ -251,8 +253,8 @@ QTabBar QToolButton {{ background: {card}; border: 1px solid {rule}; border-radi
 /* scroll bars */
 QScrollBar:vertical {{ background: transparent; width: 12px; margin: 0; }}
 QScrollBar:horizontal {{ background: transparent; height: 12px; margin: 0; }}
-QScrollBar::handle:vertical {{ background: {scroll}; border-radius: 4px; min-height: 32px; margin: 2px 3px; }}
-QScrollBar::handle:horizontal {{ background: {scroll}; border-radius: 4px; min-width: 32px; margin: 3px 2px; }}
+QScrollBar::handle:vertical {{ background: {scroll}; border-radius: 2px; min-height: 32px; margin: 2px 3px; }}
+QScrollBar::handle:horizontal {{ background: {scroll}; border-radius: 2px; min-width: 32px; margin: 3px 2px; }}
 QScrollBar::handle:hover {{ background: {scroll_hover}; }}
 QScrollBar::add-line, QScrollBar::sub-line {{ width: 0; height: 0; border: none; background: none; }}
 QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
@@ -260,18 +262,18 @@ QAbstractScrollArea::corner {{ background: transparent; }}
 
 /* menus, tool bar, status bar */
 QMenuBar {{ background: {window}; color: {text}; padding: 2px 4px; }}
-QMenuBar::item {{ background: transparent; padding: 4px 9px; border-radius: 4px; }}
+QMenuBar::item {{ background: transparent; padding: 4px 9px; border-radius: 2px; }}
 QMenuBar::item:selected, QMenuBar::item:pressed {{ background: {hover}; }}
 QMenu {{ background: {card}; color: {text}; border: 1px solid {border}; padding: 4px; }}
-QMenu::item {{ padding: 5px 26px 5px 24px; border-radius: 4px; }}
+QMenu::item {{ padding: 5px 26px 5px 24px; border-radius: 2px; }}
 QMenu::item:selected {{ background: {sel}; }}
 QMenu::item:disabled {{ color: {disabled}; }}
 QMenu::separator {{ height: 1px; background: {rule}; margin: 4px 8px; }}
 QMenu::indicator {{ width: 13px; height: 13px; left: 6px; border-radius: 3px; }}
-QMenu::indicator:checked {{ background: {a}; image: url({img_check}); }}
+QMenu::indicator:checked {{ background: {graphite}; image: url({img_check}); }}
 QToolBar {{ background: {window}; border: none; border-bottom: 1px solid {rule}; padding: 3px 8px; spacing: 2px; }}
 QToolBar::separator {{ background: {rule}; width: 1px; margin: 5px 6px; }}
-QToolButton {{ background: transparent; color: {text}; border: 1px solid transparent; border-radius: 5px; padding: 4px 7px; }}
+QToolButton {{ background: transparent; color: {text}; border: 1px solid transparent; border-radius: 3px; padding: 4px 7px; }}
 QToolButton:hover {{ background: {hover}; border-color: {rule}; }}
 QToolButton:pressed, QToolButton:checked {{ background: {pressed}; }}
 QToolButton:disabled {{ color: {disabled}; }}
@@ -281,52 +283,61 @@ QStatusBar QLabel {{ color: {muted}; padding: 0 6px; }}
 QLabel#pdaNote {{ color: {muted}; }}
 
 /* lists, tables, text views */
-QAbstractItemView {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
+QAbstractItemView {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 0px;
               alternate-background-color: {zebra}; selection-background-color: {sel}; selection-color: {text};
               gridline-color: {rule}; outline: none; }}
 QHeaderView::section {{ background: {header}; color: {muted}; border: none; border-bottom: 1px solid {rule};
               border-right: 1px solid {rule}; padding: 4px 16px 4px 6px; font-weight: 600; }}
 QTableCornerButton::section {{ background: {header}; border: none; border-bottom: 1px solid {rule}; }}
-QPlainTextEdit, QTextEdit {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 6px;
+QPlainTextEdit, QTextEdit {{ background: {base}; color: {text}; border: 1px solid {rule}; border-radius: 0px;
               selection-background-color: {a}; }}
-QGroupBox {{ border: 1px solid {rule}; border-radius: 6px; margin-top: 16px; padding: 8px 6px 6px 6px; }}
+QGroupBox {{ border: 1px solid {rule}; border-radius: 0px; margin-top: 16px; padding: 8px 6px 6px 6px; }}
 QGroupBox::title {{ subcontrol-origin: margin; subcontrol-position: top left; left: 10px; padding: 0 4px; color: {muted};
               font-weight: 600; }}
 /* the viewer's own pieces (qtwidgets gives them these object names / roles) */
-QWidget#pdaCard {{ background: {card}; border: 1px solid {rule}; border-radius: 8px; }}
-QWidget#pdaNav {{ background: {alt}; border: 1px solid {rule}; border-radius: 6px; }}
-QScrollArea#pdaScroll {{ background: {base}; border: 1px solid {rule}; border-radius: 6px; }}
+QWidget#pdaCard {{ background: {card}; border: 1px solid {rule}; border-radius: 0px; }}
+QWidget#pdaNav {{ background: {alt}; border: none; border-top: 1px solid {rule}; border-radius: 0px; }}
+QScrollArea#pdaScroll {{ background: {base}; border: 1px solid {rule}; border-radius: 0px; }}
 QWidget#pdaScrollInner {{ background: {base}; }}
 QPlainTextEdit#pdaOutput {{ color: {err}; }}
-QLabel#pdaStartTitle {{ font-size: 20pt; font-weight: 600; color: {text}; }}
-QLabel#pdaStartSub {{ font-size: 10.5pt; color: {muted}; }}
-QLabel#pdaH {{ font-size: 10.5pt; font-weight: 600; color: {text}; border: 0px solid transparent;
-              border-left: 3px solid {a}; padding: 1px 0 1px 8px; }}
-QPushButton[pdaPrimary="true"] {{ background: {a}; color: white; border: 1px solid {a}; }}
+QLabel#pdaStartTitle {{ font-family: "Bahnschrift"; font-size: 24pt; font-weight: 600; color: {text}; }}
+QLabel#pdaStartSub {{ font-size: 10pt; color: {muted}; }}
+QLabel#pdaH {{ font-family: "Bahnschrift"; font-size: 11pt; font-weight: 600; color: {text}; border: none;
+              border-bottom: 1px solid {rule}; padding: 0 0 3px 0; }}
+QPushButton[pdaPrimary="true"] {{ background: {a}; color: white; border: 1px solid {a}; font-weight: 600; }}
 QPushButton[pdaPrimary="true"]:hover {{ background: {a_hover}; border-color: {a_hover}; }}
 QPushButton[pdaPrimary="true"]:pressed {{ background: {a_dark}; border-color: {a_dark}; }}
 QPushButton[pdaPrimary="true"]:disabled {{ background: {btn_off}; border-color: {btn_off}; color: {btn_off_text}; }}
 QPushButton[pdaStep="true"] {{ padding: 0px; font-size: 14pt; }}
+QWidget#pdaGroups QPushButton {{ background: transparent; border: none; border-bottom: 2px solid transparent;
+              border-radius: 0px; color: {muted}; font-family: "Bahnschrift"; font-size: 10.5pt; padding: 4px 14px 3px 2px;
+              text-align: left; }}
+QWidget#pdaGroups QPushButton:hover {{ color: {text}; }}
+QDialog#pdaPalette {{ background: {card}; border: 1px solid {border}; }}
+QDialog#pdaPalette QLineEdit {{ font-size: 11pt; padding: 5px 8px; }}
+QDialog#pdaPalette QListWidget {{ border: none; }}
+QDialog#pdaPalette QListWidget::item {{ padding: 5px 6px; }}
+QWidget#pdaGroups QPushButton:checked {{ color: {text}; border-bottom: 2px solid {graphite}; font-weight: 600; }}
 QSlider {{ min-height: 20px; }}
-QSlider::groove:horizontal {{ height: 4px; background: {groove}; border-radius: 2px; }}
-QSlider::sub-page:horizontal {{ background: {a}; border-radius: 2px; }}
-QSlider::handle:horizontal {{ background: {a}; width: 12px; height: 12px; margin: -6px 0; border-radius: 8px;
-              border: 2px solid {card}; }}
-QSlider::handle:horizontal:hover {{ background: {a_hover}; }}
+QSlider::groove:horizontal {{ height: 2px; background: {groove}; border-radius: 0px; }}
+QSlider::sub-page:horizontal {{ background: {graphite}; border-radius: 0px; }}
+QSlider::handle:horizontal {{ background: {graphite}; width: 7px; height: 16px; margin: -7px 0; border-radius: 1px;
+              border: 1px solid {card}; }}
+QSlider::handle:horizontal:hover {{ background: {text}; }}
 QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled {{ background: {disabled}; }}
 QSlider:vertical {{ min-width: 20px; }}
-QSlider::groove:vertical {{ width: 4px; background: {groove}; border-radius: 2px; }}
-QSlider::add-page:vertical {{ background: {a}; border-radius: 2px; }}
-QSlider::handle:vertical {{ background: {a}; width: 12px; height: 12px; margin: 0 -6px; border-radius: 8px;
-              border: 2px solid {card}; }}
-QSlider::handle:vertical:hover {{ background: {a_hover}; }}
+QSlider::groove:vertical {{ width: 2px; background: {groove}; border-radius: 0px; }}
+QSlider::add-page:vertical {{ background: {graphite}; border-radius: 0px; }}
+QSlider::handle:vertical {{ background: {graphite}; width: 16px; height: 7px; margin: 0 -7px; border-radius: 1px;
+              border: 1px solid {card}; }}
+QSlider::handle:vertical:hover {{ background: {text}; }}
 QSlider::add-page:vertical:disabled, QSlider::handle:vertical:disabled {{ background: {disabled}; }}
 QSplitter::handle {{ background: {window}; }}
-QSplitter::handle:hover {{ background: {a}; }}
+QSplitter::handle:hover {{ background: {border}; }}
 QSplitter::handle:horizontal {{ width: 5px; }}
 QSplitter::handle:vertical {{ height: 5px; }}
-QProgressBar {{ background: {base}; border: 1px solid {rule}; border-radius: 4px; text-align: center; color: {text}; }}
-QProgressBar::chunk {{ background: {a}; border-radius: 3px; }}
+QProgressBar {{ background: {base}; border: 1px solid {rule}; border-radius: 0px; text-align: center; color: {text}; }}
+QProgressBar::chunk {{ background: {graphite}; border-radius: 0px; }}
 QScrollArea {{ background: transparent; border: none; }}
 """.format(**t)
 
@@ -430,7 +441,10 @@ def ui_font():
     """The interface font: Segoe UI on Windows (the system's own), else the platform default."""
     from PyQt6.QtGui import QFont, QFontDatabase
     f = QFontDatabase.systemFont(QFontDatabase.SystemFont.GeneralFont)
-    if sys.platform == 'win32' and 'Segoe UI' in QFontDatabase.families():
+    fams = QFontDatabase.families()
+    if sys.platform == 'win32' and 'Segoe UI Variable Text' in fams:
+        f = QFont('Segoe UI Variable Text')
+    elif sys.platform == 'win32' and 'Segoe UI' in fams:
         f = QFont('Segoe UI')
     f.setPointSizeF(9.0)
     f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)

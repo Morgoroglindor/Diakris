@@ -153,10 +153,11 @@ def _margins(spec):
 def _cls():
     T = theme.T
     return {'pda-note': f"color:{T['muted']};", 'pda-meta': f"color:{T['muted']};",
-            'pda-err': f"color:{T['err']};", 'pda-title': f"font-size:15pt;font-weight:600;color:{T['text']};",
-            'pda-section': f"font-size:10.5pt;font-weight:600;color:{T['text']};",
+            'pda-err': f"color:{T['err']};",
+            'pda-title': f"font-family:Bahnschrift;font-size:17pt;font-weight:600;color:{T['text']};",
+            'pda-section': f"font-family:Bahnschrift;font-size:11pt;font-weight:600;color:{T['text']};",
             'pda-sub': f"font-weight:600;color:{T['text']};", 'pda-lines': '',
-            'pda-chip': f"background-color:{T['sel']};color:{T['accent_fg']};font-weight:600;"}
+            'pda-chip': f"font-family:Bahnschrift;color:{T['graphite']};font-weight:600;"}   # the data type, as a plain word
 
 
 def _qt_html(s):
@@ -431,6 +432,8 @@ class _Described(Widget):
             self._lab.setMinimumWidth(_px(self.style.description_width) or 80)
         h.addWidget(self._lab, 0, _AL.AlignHCenter if vertical else _AL(0))
         h.addWidget(field, 1, _AL.AlignHCenter if vertical else _AL(0))
+        self._field = field
+        self._lab.setBuddy(field)                            # the label names the control for screen readers too
         self._description = ''
         self.description = description
         return host
@@ -443,6 +446,12 @@ class _Described(Widget):
     def description(self, v):
         self._description = v or ''
         self._lab.setText(self._description)
+        f = getattr(self, '_field', None)
+        if f is not None and self._description:
+            f.setAccessibleName(re.sub(r'<[^>]+>', '', self._description))
+            for c in f.findChildren(QtWidgets.QWidget):     # a slider's own spin box / slider inside the field
+                if not c.accessibleName():
+                    c.setAccessibleName(re.sub(r'<[^>]+>', '', self._description))
         self._lab.setVisible(bool(self._description))
         self._fit_label()
 
@@ -879,6 +888,17 @@ class DataTable(Widget):
         t.setFixedHeight(hh + rh * min(len(rows), self.MAX_ROWS) + sb + 4)
 
 
+_SYMBOL_NAMES = {'«': 'Step back several points', '‹': 'Step back one point', '›': 'Step forward one point',
+                 '»': 'Step forward several points', '+': 'Add', '−': 'Remove', '-': 'Remove'}
+
+
+def _speak_name(q, description, tooltip):
+    """An accessible name for a button whose text is a symbol (‹ » ±): its tooltip, else the text."""
+    txt = re.sub(r'<[^>]+>', '', description or '')
+    if tooltip and (len(txt.strip()) <= 2 or not any(ch.isalnum() for ch in txt)):
+        q.setAccessibleName(tooltip)
+
+
 class Button(Widget):
     _width_mode = 'min'
 
@@ -889,6 +909,7 @@ class Button(Widget):
         q = QtWidgets.QPushButton(description)
         q.clicked.connect(lambda _=False: None if _QUIET else [cb(self) for cb in list(self._cb)])
         self._init_qt(q)
+        _speak_name(q, description, tooltip or _SYMBOL_NAMES.get((description or '').strip(), ''))
 
     @property
     def description(self): return self.qw.text()
@@ -1078,10 +1099,10 @@ class _Slider(QtWidgets.QSlider):
 def _slider_css(color):
     T = theme.T
     return (f"QSlider{{min-height:20px;}}"
-            f"QSlider::groove:horizontal{{height:4px;background:{T['groove']};border-radius:2px;}}"
-            f'QSlider::sub-page:horizontal{{background:{color};border-radius:2px;}}'
-            f"QSlider::handle:horizontal{{background:{color};width:12px;height:12px;margin:-6px 0;border-radius:8px;"
-            f"border:2px solid {T['card']};}}"
+            f"QSlider::groove:horizontal{{height:2px;background:{T['groove']};border-radius:0px;}}"
+            f'QSlider::sub-page:horizontal{{background:{color};border-radius:0px;}}'
+            f"QSlider::handle:horizontal{{background:{color};width:7px;height:16px;margin:-7px 0;border-radius:1px;"
+            f"border:1px solid {T['card']};}}"
             f"QSlider::handle:horizontal:hover{{background:{QtGui.QColor(color).lighter(120).name()};}}"
             f"QSlider::sub-page:horizontal:disabled, QSlider::handle:horizontal:disabled{{background:{T['disabled']};}}")
 
@@ -1180,7 +1201,7 @@ class FloatSlider(_Described):
         if self.qw is None:
             return
         c = self.style.handle_color
-        css = _slider_css(c) if c and c.lower() != ACCENT.lower() else ''
+        css = _slider_css(c) if c else ''                  # a slider given a colour (the time cursor) keeps it
         if css != getattr(self, '_css', ''):               # setting a stylesheet re-styles the widget: only on a change
             self._css = css; self._sl.setStyleSheet(css)
 
@@ -1197,7 +1218,7 @@ class _RangeBar(QtWidgets.QWidget):
 
     def __init__(self):
         super().__init__()
-        self._n, self._lo, self._hi, self._drag, self._color = 100, 0, 100, None, ACCENT
+        self._n, self._lo, self._hi, self._drag, self._color = 100, 0, 100, None, None   # None: graphite
         self.setMinimumSize(120, 22)
         self.setSizePolicy(_POL.Expanding, _POL.Fixed)
 
@@ -1218,14 +1239,14 @@ class _RangeBar(QtWidgets.QWidget):
         p.setRenderHint(QtGui.QPainter.RenderHint.Antialiasing)
         cy = self.height() / 2
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QtGui.QColor(theme.T['groove'])); p.drawRoundedRect(QtCore.QRectF(self.PAD, cy - 2, self.width() - 2 * self.PAD, 4), 2, 2)
-        col = QtGui.QColor(self._color) if self.isEnabled() else QtGui.QColor(theme.T['disabled'])
+        p.setBrush(QtGui.QColor(theme.T['groove'])); p.drawRect(QtCore.QRectF(self.PAD, cy - 1, self.width() - 2 * self.PAD, 2))
+        col = QtGui.QColor(self._color or theme.T['graphite']) if self.isEnabled() else QtGui.QColor(theme.T['disabled'])
         p.setBrush(col)
         x0, x1 = self._x(self._lo), self._x(self._hi)
-        p.drawRoundedRect(QtCore.QRectF(x0, cy - 2, max(x1 - x0, 1), 4), 2, 2)
-        p.setPen(QtGui.QPen(QtGui.QColor(theme.T['card']), 2))                # same handles as the single sliders
+        p.drawRect(QtCore.QRectF(x0, cy - 1, max(x1 - x0, 1), 2))
+        p.setPen(QtGui.QPen(QtGui.QColor(theme.T['card']), 1))                # same caps as the single sliders
         for x in (x0, x1):
-            p.drawEllipse(QtCore.QPointF(x, cy), 7, 7)
+            p.drawRoundedRect(QtCore.QRectF(x - 3.5, cy - 8, 7, 16), 1, 1)
 
     def mousePressEvent(self, e):
         x = e.position().x(); p = self._p(x)
@@ -1299,7 +1320,7 @@ class FloatRangeSlider(_Described):
     def _draw(self):
         lo, hi = self._value
         self._bar.set_state(self._n(), min(self._pos_of(lo), self._n()), min(self._pos_of(hi), self._n()),
-                            self.style.handle_color or ACCENT)
+                            self.style.handle_color or None)
         self._ro.setText(f'{lo:{self._fmt}} – {hi:{self._fmt}}')
 
     def _on_moved(self, lo, hi):

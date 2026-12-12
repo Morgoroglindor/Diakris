@@ -10,6 +10,7 @@ Without an argument it starts on a blank page. Drag a file or folder onto the wi
 (Built into Diakris.exe and the installer with BUILD_INSTALLER.bat.)
 """
 import os
+import time
 import sys
 
 # a windowed (no console) .exe has no stdout / stderr: give print() somewhere to go
@@ -139,6 +140,8 @@ class MainWindow(QtWidgets.QMainWindow):
             report=('PDF &report…', None, 'Ctrl+P', 'A PDF with the chromatograms, the peak table and the spectra of every peak (Ctrl+P)',
                     self.write_report),
             help=('&About / how to use', 'help', 'F1', 'How to use the program (F1)', self.show_help),
+            palette=('&Command palette…', None, 'Ctrl+K', 'Find any command or tab by typing a few letters (Ctrl+K)',
+                     self.command_palette),
         )
         self.acts = {}
         for key, (text, ic, sc, tip, slot) in spec.items():
@@ -181,13 +184,14 @@ class MainWindow(QtWidgets.QMainWindow):
         nm.addAction(A['reset'])
         nm.addSeparator(); nm.addAction(A['prev']); nm.addAction(A['next'])
         vm = self.menuBar().addMenu('&View')
+        vm.addAction(A['palette']); vm.addSeparator()
         self.theme_menu = theme.add_menu(self, vm)
         vm.addAction(A['theme'])
         a = vm.addAction('Save figures in the dark theme too'); a.setCheckable(True)
         a.toggled.connect(lambda on: setattr(core, 'SAVE_LIGHT', not on))
         tl = self.menuBar().addMenu('&Tools')
         tl.addAction(A['advisor']); tl.addAction(A['advisor_all'])
-        a = tl.addAction('Open method &advisor (empty)'); a.triggered.connect(lambda: self._advisor())
+        a = tl.addAction('Open &Pythia (no run)'); a.triggered.connect(lambda: self._advisor())
         tl.addSeparator()
         a = tl.addAction('&Batch peak table…'); a.triggered.connect(self.open_batch)
         tl.addAction(A['report'])
@@ -195,6 +199,17 @@ class MainWindow(QtWidgets.QMainWindow):
         h.addAction(A['help'])
         a = h.addAction('Open the &log folder'); a.triggered.connect(
             lambda: QtGui.QDesktopServices.openUrl(QtCore.QUrl.fromLocalFile(applog.LOG_DIR)))
+
+    def command_palette(self):
+        """Ctrl+K: every menu command, and with a file open every tab (by its group), found by typing."""
+        import palette
+        entries = palette.menu_entries(self.menuBar())
+        v = core.app
+        if v is not None and getattr(v, '_tab_names', None):
+            for i, n in enumerate(v._tab_names):
+                entries.append((f'{n} tab', f'{v._group_of(i)} settings',
+                                lambda i=i, v=v: setattr(v.tabs, 'selected_index', i)))
+        palette.CommandPalette(self, entries).exec()
 
     def _toolbar(self):
         A = self.acts
@@ -250,7 +265,7 @@ class MainWindow(QtWidgets.QMainWindow):
             return
         src, f = v.ds.source, self.st_fields
         kind = ('GC-MS' if 'GC-MS' in getattr(v.ds.source, 'format', '') else 'LC-MS') if v.ms_ok else ('PDA' if len(v.ds.wl) > 2 else 'Trace')
-        f['file'].setText(f"{kind}  ·  {len(v.ds.t)} {'points' if getattr(v, 'trace_only', False) else 'spectra'}  ·  {v.ds.t[-1]:.1f} min")
+        f['file'].setText(f"{kind}, {len(v.ds.t):,} {'points' if getattr(v, 'trace_only', False) else 'spectra'}, {v.ds.t[-1]:.1f} min")
         f['time'].setText(f't = {v.tsel.value:.3f} min')
         gc = core.grad_curve(v.ds.grad)
         y = float(np.interp(v.tsel.value, gc[0], gc[1], left=np.nan, right=np.nan)) if gc is not None else float('nan')
@@ -365,33 +380,49 @@ class MainWindow(QtWidgets.QMainWindow):
     def show_start(self):
         """The window without a file: a short start page (Open, Open folder, recent files, drop hint)."""
         page = QtWidgets.QWidget()
-        outer = QtWidgets.QVBoxLayout(page); outer.addStretch(2)
-        card = QtWidgets.QWidget(); card.setObjectName('pdaCard'); card.setMaximumWidth(560)
-        lay = QtWidgets.QVBoxLayout(card); lay.setContentsMargins(36, 30, 36, 30); lay.setSpacing(10)
+        outer = QtWidgets.QVBoxLayout(page); outer.setContentsMargins(64, 56, 64, 40); outer.setSpacing(10)
+        col = QtWidgets.QWidget(); col.setMaximumWidth(820)
+        lay = QtWidgets.QVBoxLayout(col); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(10)
         title = QtWidgets.QLabel(APP_NAME); title.setObjectName('pdaStartTitle')
-        sub = QtWidgets.QLabel('Open a data file to start: Shimadzu .lcd and GC-MS .qgd, Agilent .D, Waters .raw, mzML, ANDI .cdf, '
-                               'LabSolutions ASCII or CSV / TXT tables. You can also drag a file onto this window.')
+        sub = QtWidgets.QLabel('Open a run to start, or drop a file on this window. Diakris reads Shimadzu .lcd and .qgd, '
+                               'Agilent .D, Waters .raw, Bruker .d, mzML, ANDI .cdf and text tables.')
         sub.setObjectName('pdaStartSub'); sub.setWordWrap(True)
-        lay.addWidget(title); lay.addWidget(sub); lay.addSpacing(8)
+        lay.addWidget(title); lay.addWidget(sub); lay.addSpacing(6)
         row = QtWidgets.QHBoxLayout()
-        b_open = QtWidgets.QPushButton('Open data file…'); qtwidgets.style_role(b_open, 'pdaPrimary')
+        b_open = QtWidgets.QPushButton('Open file…'); qtwidgets.style_role(b_open, 'pdaPrimary')
         b_open.clicked.connect(self.open_dialog)
-        b_dir = QtWidgets.QPushButton('Open .D / .raw folder…'); b_dir.clicked.connect(self.open_folder)
-        row.addWidget(b_open); row.addWidget(b_dir); row.addStretch(1)
+        b_dir = QtWidgets.QPushButton('Open folder (.d, .raw)…'); b_dir.clicked.connect(self.open_folder)
+        hint = QtWidgets.QLabel('Ctrl+K finds any command'); hint.setObjectName('pdaNote')
+        row.addWidget(b_open); row.addWidget(b_dir); row.addSpacing(12); row.addWidget(hint); row.addStretch(1)
         lay.addLayout(row)
         recent = [p for p in recent_files() if os.path.exists(p)]
-        if recent:
-            lay.addSpacing(10)
-            h = QtWidgets.QLabel('Recent'); h.setObjectName('pdaH'); lay.addWidget(h)
+        if recent:                                           # the recent runs as a small table: name, folder, date
+            lay.addSpacing(18)
+            h = QtWidgets.QLabel('Recent runs'); h.setObjectName('pdaH'); lay.addWidget(h)
+            tree = QtWidgets.QTreeWidget(); tree.setObjectName('pdaRecent')
+            tree.setColumnCount(3); tree.setHeaderLabels(['Run', 'Folder', 'Changed'])
+            tree.setRootIsDecorated(False); tree.setAlternatingRowColors(True); tree.setUniformRowHeights(True)
+            tree.setAccessibleName('Recent runs')
             for p in recent:
-                b = QtWidgets.QPushButton(os.path.basename(p.rstrip('/' + os.sep)))
-                b.setToolTip(p); b.setFlat(True)
-                b.setSizePolicy(QtWidgets.QSizePolicy.Policy.Expanding, QtWidgets.QSizePolicy.Policy.Fixed)
-                b.setStyleSheet('text-align: left; padding-left: 6px;')
-                b.clicked.connect(lambda _c=False, p=p: self.open_path(p))
-                lay.addWidget(b)
-        mid = QtWidgets.QHBoxLayout(); mid.addStretch(1); mid.addWidget(card, 3); mid.addStretch(1)
-        outer.addLayout(mid); outer.addStretch(3)
+                q = p.rstrip('/' + os.sep)
+                try:
+                    when = time.strftime('%d %b %Y, %H:%M', time.localtime(os.path.getmtime(q)))
+                except OSError:
+                    when = ''
+                folder = os.path.dirname(q)
+                home = os.path.expanduser('~')
+                shown = ('~' + folder[len(home):]) if folder.lower().startswith(home.lower()) else folder
+                it = QtWidgets.QTreeWidgetItem([os.path.basename(q), shown, when]); it.setToolTip(0, p); it.setToolTip(1, folder)
+                it.setData(0, QtCore.Qt.ItemDataRole.UserRole, p)
+                tree.addTopLevelItem(it)
+            for c in range(3):
+                tree.resizeColumnToContents(c)
+            tree.setColumnWidth(0, max(tree.columnWidth(0) + 24, 220))
+            tree.setFixedHeight(tree.header().sizeHint().height() + max(tree.sizeHintForRow(0), 20) * min(len(recent), 10) + 6)
+            tree.itemActivated.connect(lambda it, _c: self.open_path(it.data(0, QtCore.Qt.ItemDataRole.UserRole)))
+            tree.itemClicked.connect(lambda it, _c: self.open_path(it.data(0, QtCore.Qt.ItemDataRole.UserRole)))
+            lay.addWidget(tree)
+        outer.addWidget(col); outer.addStretch(1)
         self.scroll.setWidget(page)
         self.setWindowTitle(APP_NAME)
         self._viewer_acts(False)
@@ -433,7 +464,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return True
         except Exception as ex:
             core.log.warning('Could not open %s', path, exc_info=True)
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open\n{path}\n\n{type(ex).__name__}: {ex}')
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Diakris couldn\'t open {os.path.basename(path)}.\n\n{ex}\n\nCheck that the file is complete and in a '
+                                           'supported format. Details are in the log (Help > Open the log folder).')
             return False
 
     def send_to_notebook(self):
@@ -485,7 +517,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             v.save_session(p)
         except OSError as ex:
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not save the session:\n{ex}'); return
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'The session wasn\'t saved: {ex}\n\nChoose another folder or file name.'); return
         self.statusBar().showMessage(f'Session saved: {p}', 6000)
 
     def open_session(self, path=None):
@@ -501,7 +533,7 @@ class MainWindow(QtWidgets.QMainWindow):
             if sess.get('format') not in ('diakris-session', 'lcviewer-session'):
                 raise ValueError('not an Diakris session file')
         except (OSError, ValueError) as ex:
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not read the session\n{path}\n\n{ex}'); return False
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'{os.path.basename(path)} isn\'t a session Diakris can read.\n\n{ex}'); return False
         data = sess.get('data', '')
         if not os.path.exists(data):                          # moved: next to the session file, or ask
             near = os.path.join(os.path.dirname(os.path.abspath(path)), os.path.basename(data.rstrip('/\\')))
@@ -509,7 +541,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 data = near
             else:
                 QtWidgets.QMessageBox.information(self, APP_NAME, f'The data file of this session was not found:\n{data}\n\n'
-                                                  'Please show where it is now.')
+                                                  'Choose where it is now.')
                 data = pick_file(self, os.path.dirname(os.path.abspath(path)))
                 if not data:
                     return False
@@ -526,7 +558,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 QtWidgets.QApplication.restoreOverrideCursor()
         except Exception as ex:
             core.log.warning('Could not open session %s', path, exc_info=True)
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not open the session\n{path}\n\n{type(ex).__name__}: {ex}')
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'The session {os.path.basename(path)} couldn\'t be opened.\n\n{ex}\n\nDetails are in the log (Help > Open the log folder).')
             return False
         self.statusBar().showMessage(f'Session opened: {path}', 6000)
         return True
@@ -545,7 +577,7 @@ class MainWindow(QtWidgets.QMainWindow):
             n = v.report(p)
         except Exception as ex:
             core.log.warning('Could not write the report', exc_info=True)
-            QtWidgets.QMessageBox.critical(self, APP_NAME, f'Could not write the report:\n{type(ex).__name__}: {ex}'); return
+            QtWidgets.QMessageBox.critical(self, APP_NAME, f'The report wasn\'t written: {ex}\n\nClose the PDF if it is open elsewhere, or choose another name.'); return
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
         self.statusBar().showMessage(f'Report written ({n} pages): {p}', 8000)
