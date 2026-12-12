@@ -376,6 +376,12 @@ class MainWindow(QtWidgets.QMainWindow):
             fail(ex); return
         done(ds)
 
+    def _open_recent(self, path):
+        try:
+            self.open_path(path)
+        finally:
+            self._opening_recent = False
+
     # ------------------------------------------------------------------------------------------ start page
     def show_start(self):
         """The window without a file: a short start page (Open, Open folder, recent files, drop hint)."""
@@ -390,8 +396,11 @@ class MainWindow(QtWidgets.QMainWindow):
         lay.addWidget(title); lay.addWidget(sub); lay.addSpacing(6)
         row = QtWidgets.QHBoxLayout()
         b_open = QtWidgets.QPushButton('Open file…'); qtwidgets.style_role(b_open, 'pdaPrimary')
-        b_open.clicked.connect(self.open_dialog)
-        b_dir = QtWidgets.QPushButton('Open folder (.d, .raw)…'); b_dir.clicked.connect(self.open_folder)
+        # opening replaces this page and deletes its widgets: never from inside their own signal (Qt would crash
+        # finishing the click on a deleted widget), always just after it
+        later = lambda fn: (lambda *_a: QtCore.QTimer.singleShot(0, fn))
+        b_open.clicked.connect(later(self.open_dialog))
+        b_dir = QtWidgets.QPushButton('Open folder (.d, .raw)…'); b_dir.clicked.connect(later(self.open_folder))
         hint = QtWidgets.QLabel('Ctrl+K finds any command'); hint.setObjectName('pdaNote')
         row.addWidget(b_open); row.addWidget(b_dir); row.addSpacing(12); row.addWidget(hint); row.addStretch(1)
         lay.addLayout(row)
@@ -419,8 +428,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 tree.resizeColumnToContents(c)
             tree.setColumnWidth(0, max(tree.columnWidth(0) + 24, 220))
             tree.setFixedHeight(tree.header().sizeHint().height() + max(tree.sizeHintForRow(0), 20) * min(len(recent), 10) + 6)
-            tree.itemActivated.connect(lambda it, _c: self.open_path(it.data(0, QtCore.Qt.ItemDataRole.UserRole)))
-            tree.itemClicked.connect(lambda it, _c: self.open_path(it.data(0, QtCore.Qt.ItemDataRole.UserRole)))
+            def pick(it, _c=0):
+                p = it.data(0, QtCore.Qt.ItemDataRole.UserRole)
+                if p and not getattr(self, '_opening_recent', False):   # a click and an activation: open once
+                    self._opening_recent = True
+                    QtCore.QTimer.singleShot(0, lambda: self._open_recent(p))
+            tree.itemClicked.connect(pick)
+            tree.itemActivated.connect(pick)
             lay.addWidget(tree)
         outer.addWidget(col); outer.addStretch(1)
         self.scroll.setWidget(page)

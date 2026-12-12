@@ -181,3 +181,29 @@ def test_command_palette_finds_commands_and_tabs(qapp):
     dlg.edit.setText('export'); dlg._run()
     qapp.processEvents()
     assert ran == ['export']
+
+
+def test_clicking_a_recent_run_opens_it_without_crashing(qapp, tmp_path, monkeypatch):
+    """Opening replaces the start page; it must happen after the click, not inside it (Qt crashed finishing the click
+    on the deleted list)."""
+    import numpy as np
+    from PyQt6 import QtCore, QtTest, QtWidgets
+    import diakris
+    from conftest import gauss, write_matrix_csv
+    t = np.linspace(0, 10, 601); wl = np.arange(200.0, 302.0, 2.0)
+    f = write_matrix_csv(str(tmp_path / 'run.csv'), t, wl, np.outer(gauss(t, 4.0, 0.1, 50), np.ones(len(wl))))
+    monkeypatch.setattr(diakris, 'recent_files', lambda: [f])
+    monkeypatch.setattr('sys.argv', ['diakris'])                               # not pytest's own arguments
+    opened = []
+    win = diakris.MainWindow()
+    monkeypatch.setattr(win, 'open_path', lambda p: opened.append(p))
+    win.show_start(); win.show(); QtTest.QTest.qWaitForWindowExposed(win)
+    try:
+        tree = win.findChild(QtWidgets.QTreeWidget, 'pdaRecent')
+        it = tree.topLevelItem(0)
+        tree.itemClicked.emit(it, 0); tree.itemActivated.emit(it, 0)            # a double click sends both
+        assert opened == []                                                      # not inside the click
+        QtTest.QTest.qWait(150)
+        assert opened == [f]                                                     # once, just after it
+    finally:
+        win.close()
